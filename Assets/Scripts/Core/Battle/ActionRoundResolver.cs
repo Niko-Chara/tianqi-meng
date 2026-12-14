@@ -438,7 +438,7 @@ namespace Tianqi.Core.Battle
                 Def = def,
                 Owner = c,
                 Pos = pos,
-                Damage = c.Panel.Attack, // 放置时锁死，之后面板变化不影响
+                BaseDamage = c.Panel.Attack, // 放置时的快照，之后面板变化不影响
                 Facing = action.Facing,
                 TriggersLeft = def.MaxTriggers,
                 RoundsLeft = def.LifetimeRounds,

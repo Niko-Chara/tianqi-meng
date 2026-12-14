@@ -37,8 +37,14 @@ namespace Tianqi.Core.Battle
         public Combatant Owner;
         public GridPos Pos;
 
-        /// <summary>放置时锁死的伤害，之后主人面板变化不影响</summary>
-        public int Damage;
+        /// <summary>放置时的伤害快照。主人之后面板变化不会改这一项</summary>
+        public int BaseDamage;
+
+        /// <summary>额外加成，特殊机制可以调它，不碰快照</summary>
+        public int BonusDamage;
+
+        /// <summary>触发时实际使用的伤害</summary>
+        public int Damage => BaseDamage + BonusDamage;
 
         /// <summary>放置时的朝向，触发攻击沿用</summary>
         public Facing Facing;
