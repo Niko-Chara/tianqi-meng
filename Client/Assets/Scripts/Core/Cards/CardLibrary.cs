@@ -9,7 +9,9 @@ namespace Tianqi.Core.Cards
             Name = "移动",
             Kind = CardKind.Move,
             SpeedCost = 1,
-            SlotPatterns = new[] { SlotMask.S1 },
+            // 不占槽：战士这类角色一回合会拿到两张移动牌，
+            // 如果移动也吃槽位，第二张就永远打不出去
+            SlotPatterns = new SlotMask[0],
             UsesFacing = true
         };
 

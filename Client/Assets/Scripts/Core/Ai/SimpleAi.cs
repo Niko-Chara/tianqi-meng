@@ -14,9 +14,25 @@ namespace Tianqi.Core.Ai
             if (state == null || self == null || !self.Alive) return list;
             if (enemy == null || !enemy.Alive) return list;
 
-            var profile = self.Def.BasicAttack;
+            // 手牌里有能打到人的技能就先甩技能
+            var skills = new List<CardDef>();
+            for (int i = 0; i < self.Hand.Count; i++)
+                if (self.Hand[i].Kind == CardKind.Skill) skills.Add(self.Hand[i]);
 
-            if (TryFindFiringDirection(state, self, enemy, profile, out var fireDir))
+            for (int i = 0; i < skills.Count; i++)
+            {
+                var card = skills[i];
+                var profile = card.OwnAttack;
+                if (profile == null) continue;
+                if (!self.CanPaySpeed(card.SpeedCost)) continue;
+                if (!TryFindFiringDirection(state, self, enemy, profile, out var skillDir)) continue;
+
+                if (AddCard(list, self, card, skillDir)) return list;
+            }
+
+            var basic = self.Def.BasicAttack;
+
+            if (TryFindFiringDirection(state, self, enemy, basic, out var fireDir))
             {
                 AddCard(list, self, CardLibrary.Attack, fireDir);
                 AddCard(list, self, CardLibrary.Attack, fireDir);

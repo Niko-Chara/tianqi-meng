@@ -131,6 +131,7 @@ namespace Tianqi.Client
                 Name = template.Name,
                 BaseStats = new Stats(_alloc[0], _alloc[1], _alloc[2], _alloc[3]),
                 MoveDistance = template.MoveDistance,
+                MoveCards = template.MoveCards,
                 BasicAttack = template.BasicAttack,
                 SkillPool = template.SkillPool
             };
@@ -155,6 +156,8 @@ namespace Tianqi.Client
             if (foeTemplate.SkillPool.Length > 0) foe.Skills.Add(foeTemplate.SkillPool[0]);
             _state.Add(foe);
 
+            GenerateTerrain(_state, new System.Random());
+
             ClearBoard();
 
             foreach (var c in _state.Combatants) c.OnBigRoundStart();
@@ -170,6 +173,29 @@ namespace Tianqi.Client
             BeginSmallRound();
 
             _phase = Phase.Battle;
+        }
+
+        /// <summary>随机撒几块障碍，避开双方出生点</summary>
+        private static void GenerateTerrain(BattleState state, System.Random rng)
+        {
+            const int wanted = 4;
+            int placed = 0;
+            int guard = 0;
+
+            while (placed < wanted && guard++ < 200)
+            {
+                int x = rng.Next(Size);
+                int y = rng.Next(Size);
+                var p = new GridPos(x, y);
+
+                // 出生点 (1,5) 和 (5,1) 周围留空
+                if (Mathf.Abs(x - 1) <= 1 && Mathf.Abs(y - 5) <= 1) continue;
+                if (Mathf.Abs(x - 5) <= 1 && Mathf.Abs(y - 1) <= 1) continue;
+                if (state.Map.IsBlocked(p)) continue;
+
+                state.Map.SetBlocked(p, true);
+                placed++;
+            }
         }
 
         private void ClearBoard()
@@ -223,7 +249,7 @@ namespace Tianqi.Client
 
                     var sr = go.AddComponent<SpriteRenderer>();
                     sr.sprite = _cellSprite;
-                    sr.color = CellBaseColor(pos);
+                    sr.color = CellColor(pos);
 
                     _cellRenderers[Key(pos)] = sr;
                 }
@@ -551,14 +577,19 @@ namespace Tianqi.Client
 
                 if (key == Key(_selected)) kv.Value.color = new Color(0.42f, 0.42f, 0.58f);
                 else if (_rangeCells.Contains(key)) kv.Value.color = new Color(0.55f, 0.26f, 0.28f);
-                else kv.Value.color = CellBaseColor(p);
+                else kv.Value.color = CellColor(p);
             }
         }
 
-        private static Color CellBaseColor(GridPos p)
-            => (p.X + p.Y) % 2 == 0
+        private Color CellColor(GridPos p)
+        {
+            if (_state != null && _state.Map.IsBlocked(p))
+                return new Color(0.26f, 0.21f, 0.18f);
+
+            return (p.X + p.Y) % 2 == 0
                 ? new Color(0.15f, 0.15f, 0.19f)
                 : new Color(0.12f, 0.12f, 0.16f);
+        }
 
         private void OnGUI()
         {
@@ -579,7 +610,49 @@ namespace Tianqi.Client
             DrawUnitBars();
             DrawFloats();
             if (_showLog) DrawLog();
-            DrawHand();
+            if (!_gameOver) DrawHand();
+            else DrawGameOver();
+        }
+
+        private void DrawGameOver()
+        {
+            const float w = 420f;
+            const float h = 210f;
+            var rect = new Rect((Screen.width - w) * 0.5f, (Screen.height - h) * 0.5f, w, h);
+
+            GUI.color = new Color(0.05f, 0.05f, 0.07f, 0.95f);
+            GUI.DrawTexture(rect, Texture2D.whiteTexture);
+            GUI.color = Color.white;
+
+            GUI.Label(new Rect(rect.x, rect.y + 44f, w, 40f), _player.Alive ? "胜 利" : "败 北", _titleStyle);
+
+            GUI.Label(new Rect(rect.x, rect.y + 92f, w, 26f),
+                _player.Alive ? "对手倒下了" : "你倒下了", _labelStyle);
+
+            GUI.backgroundColor = new Color(0.42f, 0.68f, 0.50f);
+            if (GUI.Button(new Rect(rect.x + 110f, rect.y + 138f, 200f, 44f), "再来一局", _buttonStyle))
+            {
+                BackToSetup();
+            }
+            GUI.backgroundColor = Color.white;
+        }
+
+        private void BackToSetup()
+        {
+            ClearBoard();
+            _state = null;
+            _player = null;
+            _gameOver = false;
+            _committing = false;
+            _bigRound = 1;
+            _smallRound = 1;
+            _floats.Clear();
+            _logLines.Clear();
+            _rangeCells.Clear();
+            _skillPicked = new bool[3];
+            System.Array.Clear(_alloc, 0, _alloc.Length);
+            _pointsLeft = TotalPoints;
+            _phase = Phase.Setup;
         }
 
         private void DrawSetup()

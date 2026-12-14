@@ -198,8 +198,10 @@ namespace Tianqi.Core.Battle
             Hand.Add(CardLibrary.Attack);
             Hand.Add(CardLibrary.Attack);
             Hand.Add(CardLibrary.Block);
-            Hand.Add(CardLibrary.Move);
             Hand.Add(CardLibrary.Rest);
+
+            int moveCards = Def.MoveCards > 0 ? Def.MoveCards : 1;
+            for (int i = 0; i < moveCards; i++) Hand.Add(CardLibrary.Move);
 
             // 技能：CD 归零才进手，否则这轮扣一格
             for (int i = 0; i < Skills.Count; i++)
