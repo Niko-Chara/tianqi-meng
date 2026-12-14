@@ -50,6 +50,9 @@ namespace Tianqi.ConsoleApp
                 case "play":
                     Interactive.Run();
                     break;
+                case "buff":
+                    RunBuff();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -348,6 +351,53 @@ namespace Tianqi.ConsoleApp
             }, 5);
 
             Summary(state, hero, dummy);
+        }
+
+        /// <summary>验证状态修正：攻击力加成、受伤百分比</summary>
+        private static void RunBuff()
+        {
+            var state = NewState();
+
+            var rage = new StatusDef
+            {
+                Id = "rage",
+                Name = "狂怒",
+                Kind = StatusKind.Buff,
+                Duration = 2,
+                Mod = new StatMod { Attack = 5, DamageTakenPercent = 100 }
+            };
+
+            var frail = new StatusDef
+            {
+                Id = "frail",
+                Name = "脆弱",
+                Kind = StatusKind.Debuff,
+                Duration = 2,
+                Mod = new StatMod { DamageTakenPercent = 150 }
+            };
+
+            var aDef = Define("a", "狂战士(攻10)", 4, 3, AttackProfile.Melee());
+            var bDef = Define("b", "脆皮", 1, 1, AttackProfile.Melee());
+
+            var a = Spawn(state, 1, aDef, 3, 4, Facing.Up);
+            var b = Spawn(state, 2, bDef, 3, 3, Facing.Down);
+
+            a.AddStatus(rage);
+            b.AddStatus(frail);
+
+            Console.WriteLine($"甲带狂怒，攻击 {a.Panel.Attack} -> {a.EffectiveAttack}");
+            Console.WriteLine($"乙带脆弱，受伤系数 {b.DamageTakenPercent}%");
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) =>
+            {
+                var list = new List<PlannedAction>();
+                if (c.Id != 1) return list;
+                Add(list, c, CardLibrary.Attack, Facing.Up);
+                return list;
+            }, 1);
+
+            Summary(state, a, b);
         }
 
         private static IList<PlannedAction> PlanBoth(Combatant c, Facing first, Facing second)

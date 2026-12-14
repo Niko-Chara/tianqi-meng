@@ -60,6 +60,32 @@ namespace Tianqi.Core.Battle
         /// <summary>本大回合还剩几张消耗牌可用</summary>
         public int ConsumableLeft = 3;
 
+        /// <summary>身上挂着的状态</summary>
+        public readonly List<StatusInstance> Statuses = new List<StatusInstance>();
+
+        /// <summary>算上状态加成后的攻击力</summary>
+        public int EffectiveAttack
+        {
+            get
+            {
+                int v = Panel.Attack;
+                for (int i = 0; i < Statuses.Count; i++) v += Statuses[i].Def.Mod.Attack * Statuses[i].Stacks;
+                return v;
+            }
+        }
+
+        /// <summary>算上状态后的受伤百分比，100 为正常</summary>
+        public int DamageTakenPercent
+        {
+            get
+            {
+                int v = 100;
+                for (int i = 0; i < Statuses.Count; i++)
+                    v = v * Statuses[i].Def.Mod.DamageTakenPercent / 100;
+                return v;
+            }
+        }
+
         /// <summary>每大回合的消耗牌总数</summary>
         public int ConsumablePerBigRound = 3;
 
@@ -73,13 +99,63 @@ namespace Tianqi.Core.Battle
             ConsumableLeft = ConsumablePerBigRound;
         }
 
-        /// <summary>小回合开始：清槽位、断格挡、补手牌</summary>
+        /// <summary>小回合开始：清槽位、断格挡、扣状态、补手牌</summary>
         public void OnSmallRoundStart()
         {
             UsedSlots = SlotMask.None;
             IsBlocking = false;
             BlockCastRound = -1;
+            TickStatuses();
             RefillHand();
+        }
+
+        /// <summary>挂状态，同 Id 叠层并刷新时长</summary>
+        public void AddStatus(StatusDef def, int stacks = 1)
+        {
+            if (def == null) return;
+
+            for (int i = 0; i < Statuses.Count; i++)
+            {
+                var s = Statuses[i];
+                if (s.Def.Id != def.Id) continue;
+
+                s.Stacks += stacks;
+                if (s.Stacks > def.MaxStacks) s.Stacks = def.MaxStacks;
+                s.RoundsLeft = def.Duration;
+                return;
+            }
+
+            Statuses.Add(new StatusInstance
+            {
+                Def = def,
+                Stacks = stacks,
+                RoundsLeft = def.Duration
+            });
+        }
+
+        public void RemoveStatus(string id)
+        {
+            for (int i = Statuses.Count - 1; i >= 0; i--)
+                if (Statuses[i].Def.Id == id) Statuses.RemoveAt(i);
+        }
+
+        public bool HasStatus(string id)
+        {
+            for (int i = 0; i < Statuses.Count; i++)
+                if (Statuses[i].Def.Id == id) return true;
+            return false;
+        }
+
+        /// <summary>每小回合扣一次状态时长</summary>
+        public void TickStatuses()
+        {
+            for (int i = Statuses.Count - 1; i >= 0; i--)
+            {
+                var s = Statuses[i];
+                if (s.Def.Duration <= 0) continue;
+                s.RoundsLeft--;
+                if (s.RoundsLeft <= 0) Statuses.RemoveAt(i);
+            }
         }
 
         private void RefillHand()

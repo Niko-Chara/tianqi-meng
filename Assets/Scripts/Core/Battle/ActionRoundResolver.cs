@@ -333,7 +333,7 @@ namespace Tianqi.Core.Battle
                 IsProjectile = isProjectile,
                 Origin = origin,
                 Hits = hits,
-                Damage = action.LockedDamage >= 0 ? action.LockedDamage : actor.Panel.Attack
+                Damage = action.LockedDamage >= 0 ? action.LockedDamage : actor.EffectiveAttack
             };
         }
 
@@ -459,6 +459,10 @@ namespace Tianqi.Core.Battle
         private static void ApplyDamage(Combatant target, int dmg, RoundResult result)
         {
             if (dmg <= 0) return;
+
+            // 受伤百分比修正，100 为正常
+            int pct = target.DamageTakenPercent;
+            if (pct != 100) dmg = dmg * pct / 100;
 
             target.Hp -= dmg;
             if (target.Hp <= 0)
