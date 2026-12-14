@@ -420,19 +420,42 @@ namespace Tianqi.Client
 
             int round = 1;
             var summary = new List<string>();
+            var pending = new List<PlannedAction>();
 
-            while (true)
+            while (!_state.IsOver)
             {
                 var actions = new List<PlannedAction>();
-                if (playerQueue.Count > 0) actions.Add(playerQueue.Dequeue());
-                foreach (var q in aiQueues.Values)
-                    if (q.Count > 0) actions.Add(q.Dequeue());
+                bool extra = false;
 
-                if (actions.Count == 0) break;
+                if (pending.Count > 0)
+                {
+                    // 弹反、放置物触发，单独成一轮
+                    actions.AddRange(pending);
+                    pending.Clear();
+                    extra = true;
+                }
+                else
+                {
+                    if (playerQueue.Count > 0) actions.Add(playerQueue.Dequeue());
+                    foreach (var q in aiQueues.Values)
+                        if (q.Count > 0) actions.Add(q.Dequeue());
+
+                    if (actions.Count == 0)
+                    {
+                        // 队列空了也要给放置物一次触发机会
+                        var late = _state.CheckTriggers(round);
+                        if (late.Count == 0) break;
+                        pending.AddRange(late);
+                        continue;
+                    }
+                }
+
+                _state.ActionRound = round;
 
                 // 这一轮谁在动，先摆出来
                 _resolveRound = round;
                 _roundLines.Clear();
+                if (extra) _roundLines.Add("额外行动轮");
                 _roundLines.Add(DescribeActions(actions));
 
                 var hpBefore = new Dictionary<int, int>();
@@ -454,6 +477,10 @@ namespace Tianqi.Client
                 SyncUnits(false);
                 yield return AnimateMove(starts);
                 yield return WaitResolve(0.45f);
+
+                // 弹反、放置物触发排到下一轮
+                pending.AddRange(result.ExtraActions);
+                pending.AddRange(_state.CheckTriggers(round));
 
                 round++;
             }

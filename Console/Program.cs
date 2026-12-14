@@ -91,6 +91,9 @@ namespace Tianqi.ConsoleApp
                 case "emotion":
                     RunEmotion();
                     break;
+                case "precise2":
+                    RunPrecise2();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -1187,10 +1190,11 @@ namespace Tianqi.ConsoleApp
             var p8 = new List<PlannedAction>();
             Add(p8, guarder, CardLibrary.Block, Facing.Up);
             Add(p8, striker, CardLibrary.Attack, Facing.Down);
-            ActionRoundResolver.Resolve(s8, p8, 1);
+            var r8 = ActionRoundResolver.Resolve(s8, p8, 1);
 
             Check("格挡成功：挡的人涨正面", guarder.PositiveEmotion == 1);
             Check("被挡：攻击的人涨负面", striker.NegativeEmotion == 1);
+            Check("格挡成功排出一张弹反", r8.ExtraActions.Count == 1 && r8.ExtraActions[0].Card == CardLibrary.Counter);
 
             Console.WriteLine();
             Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
@@ -1206,6 +1210,47 @@ namespace Tianqi.ConsoleApp
                 Emotion = tag,
                 MinEmotion = min
             };
+
+        /// <summary>精准攻击：贴身也要能迎击，背对飞行物则不行</summary>
+        private static void RunPrecise2()
+        {
+            for (int dist = 1; dist <= 4; dist++)
+            {
+                var state = NewState();
+                var melee = Spawn(state, 1, CharacterLibrary.Warrior(), 3, 5, Facing.Up);
+                var archer = Spawn(state, 2, CharacterLibrary.Archer(), 3, 5 - dist, Facing.Down);
+                melee.OnBigRoundStart();
+                archer.OnBigRoundStart();
+                melee.OnSmallRoundStart();
+                archer.OnSmallRoundStart();
+
+                var plan = new List<PlannedAction>();
+                Add(plan, melee, CardLibrary.Attack, Facing.Up);
+                Add(plan, archer, CardLibrary.Attack, Facing.Down);
+
+                var res = ActionRoundResolver.Resolve(state, plan, 1);
+                bool precise = res.Log.Exists(l => l.Contains("精准"));
+                Check($"距离 {dist} 触发精准攻击", precise);
+            }
+
+            // 背对飞行物：近战没朝箭头那边挥，不该迎击
+            var s2 = NewState();
+            var back = Spawn(s2, 1, CharacterLibrary.Warrior(), 3, 5, Facing.Down);
+            var archer2 = Spawn(s2, 2, CharacterLibrary.Archer(), 3, 3, Facing.Down);
+            back.OnBigRoundStart();
+            archer2.OnBigRoundStart();
+            back.OnSmallRoundStart();
+            archer2.OnSmallRoundStart();
+
+            var p2 = new List<PlannedAction>();
+            Add(p2, back, CardLibrary.Attack, Facing.Down);
+            Add(p2, archer2, CardLibrary.Attack, Facing.Down);
+            var r2 = ActionRoundResolver.Resolve(s2, p2, 1);
+            Check("背对时不触发精准攻击", !r2.Log.Exists(l => l.Contains("精准")));
+
+            Console.WriteLine();
+            Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
+        }
 
         private static Combatant NearestEnemy(BattleState state, Combatant self)
         {

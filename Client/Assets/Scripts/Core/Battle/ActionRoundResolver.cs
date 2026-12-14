@@ -213,8 +213,11 @@ namespace Tianqi.Core.Battle
         /// <summary>精准攻击：近战迎击小型飞行物</summary>
         private static void PreciseAttack(AttackInstance projectile, AttackInstance melee)
         {
-            // 飞行物路径要和近战的攻击范围相交，才算迎击
-            if (!Overlaps(projectile.Cells, melee.Cells)) return;
+            // 飞行物路径要和近战攻击范围相交，才算迎击。
+            // 贴身时飞行物刚出手，它的起点就是近战挥砍能碰到的那一格，也算相交
+            if (!Overlaps(projectile.Cells, melee.Cells)
+                && !Contains(melee.Cells, projectile.Origin))
+                return;
 
             if (melee.Damage > projectile.Damage)
             {
