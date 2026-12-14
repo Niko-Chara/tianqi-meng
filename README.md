@@ -5,9 +5,11 @@
 ## 结构
 
 ```
-Assets/Scripts/Core/   规则库，纯 C#，不引用 UnityEngine
-Assets/Scripts/View/   表现层（未开始）
-Console/               控制台对局，先在这跑通规则
+Client/                Unity 工程（2022.3.62f3）
+  Assets/Scripts/Core/   规则库，纯 C#，不引用 UnityEngine
+  Assets/Scripts/View/   表现层
+  Assets/Scenes/         场景
+Console/               控制台对局
 Server/                联机服务端（未开始）
 docs/                  规则文档
 ```
@@ -20,12 +22,24 @@ Core 只有一份源码。Unity 通过 asmdef 引用，控制台和服务端通�
 # 规则库
 dotnet build .\TianqiCore.csproj
 
-# 控制台对局
-dotnet run --project .\Console\TianqiConsole.csproj
+# 控制台
+dotnet run --project .\Console\TianqiConsole.csproj -- <场景>
+
+# 场景名：duel clash precise collide cross large blast thrown trap skill consume four replay html terrain full play
 ```
+
+## Unity
+
+用 Unity Hub 打开 `Client` 目录，版本 2022.3.62f3。
+
+打开后双击 `Assets/Scenes/Battle.unity`，按 Play。
+
+场景没了也不要紧，菜单「天启 / 生成棋盘场景」可以重新生成。
+
+现在能看到 7×7 棋盘和四个单位，点击格子显示单位信息。
 
 ## 当前阶段
 
-第一阶段：规则核心 + 控制台热座对局。
+第一阶段：规则核心 + 控制台对局 + Unity 棋盘原型。
 
-暂不涉及 Unity、联机、技能、法师、特殊角色。
+未涉及：联机、法师、地形编辑、技能池数据。
