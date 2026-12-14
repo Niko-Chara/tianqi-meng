@@ -28,7 +28,8 @@ namespace Tianqi.Core.Grid
                 case ShapeKind.Forward:
                 {
                     Directions.ToOffset(facing, out int dx, out int dy);
-                    for (int i = 1; i <= profile.Distance; i++)
+                    // 从攻击源自己脚下开始算，包含源头那一格
+                    for (int i = 0; i <= profile.Distance; i++)
                     {
                         var pos = origin.Offset(dx * i, dy * i);
                         if (!map.InBounds(pos)) break;

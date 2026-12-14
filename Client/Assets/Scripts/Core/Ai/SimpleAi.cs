@@ -164,12 +164,10 @@ namespace Tianqi.Core.Ai
         private static bool TryFindFiringDirection(
             BattleState state, Combatant self, Combatant enemy, AttackProfile profile, out Facing dir)
         {
-            if (profile == null)
-            {
-                dir = Facing.Up;
-                return false;
-            }
+            dir = Facing.Up;
+            if (profile == null) return false;
 
+            // 攻击是 8 向的，先试直连方向，再挨个扫一圈
             if (Directions.TryFromOffset(enemy.Pos.X - self.Pos.X, enemy.Pos.Y - self.Pos.Y, out var direct))
             {
                 var cells = AttackResolver.ResolveShape(self.Pos, direct, profile, state.Map);
@@ -183,6 +181,7 @@ namespace Tianqi.Core.Ai
             for (int i = 0; i < 8; i++)
             {
                 var f = (Facing)i;
+
                 var cells = AttackResolver.ResolveShape(self.Pos, f, profile, state.Map);
                 if (Covers(cells, enemy.Pos))
                 {
@@ -191,7 +190,6 @@ namespace Tianqi.Core.Ai
                 }
             }
 
-            dir = Facing.Up;
             return false;
         }
 

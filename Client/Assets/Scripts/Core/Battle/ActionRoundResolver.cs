@@ -213,11 +213,8 @@ namespace Tianqi.Core.Battle
         /// <summary>精准攻击：近战迎击小型飞行物</summary>
         private static void PreciseAttack(AttackInstance projectile, AttackInstance melee)
         {
-            // 飞行物路径要和近战攻击范围相交，才算迎击。
-            // 贴身时飞行物刚出手，它的起点就是近战挥砍能碰到的那一格，也算相交
-            if (!Overlaps(projectile.Cells, melee.Cells)
-                && !Contains(melee.Cells, projectile.Origin))
-                return;
+            // 近战攻击格含自己脚下，飞行物路径含发射点，两边相交才算迎击
+            if (!Overlaps(projectile.Cells, melee.Cells)) return;
 
             if (melee.Damage > projectile.Damage)
             {
@@ -404,11 +401,13 @@ namespace Tianqi.Core.Battle
             };
         }
 
-        /// <summary>沿朝向逐格推进，出界、撞障碍、撞人都停</summary>
+        /// <summary>沿朝向逐格推进，出界、撞障碍、撞人都停。发射点本身也算路径第一格</summary>
         private static List<GridPos> BuildPath(BattleState state, GridPos origin, Facing facing, int distance)
         {
             var path = new List<GridPos>();
             Directions.ToOffset(facing, out int dx, out int dy);
+
+            path.Add(origin);
 
             for (int i = 1; i <= distance; i++)
             {
@@ -686,10 +685,10 @@ namespace Tianqi.Core.Battle
 
         private static bool TryCollide(AttackInstance a, AttackInstance b, out GridPos cell)
         {
-            // 同一格
-            for (int i = 0; i < a.Path.Count; i++)
+            // 撞的是飞行中的两段，发射点（Path[0]）不算
+            for (int i = 1; i < a.Path.Count; i++)
             {
-                for (int j = 0; j < b.Path.Count; j++)
+                for (int j = 1; j < b.Path.Count; j++)
                 {
                     if (a.Path[i] == b.Path[j])
                     {
@@ -704,9 +703,9 @@ namespace Tianqi.Core.Battle
             Directions.ToOffset(b.FacingDir, out int bdx, out int bdy);
             if (adx == -bdx && ady == -bdy)
             {
-                for (int i = 0; i < a.Path.Count; i++)
+                for (int i = 1; i < a.Path.Count; i++)
                 {
-                    for (int j = 0; j < b.Path.Count; j++)
+                    for (int j = 1; j < b.Path.Count; j++)
                     {
                         if (a.Path[i].ChebyshevDistance(b.Path[j]) == 1)
                         {

@@ -1233,7 +1233,8 @@ namespace Tianqi.ConsoleApp
                 Check($"距离 {dist} 触发精准攻击", precise);
             }
 
-            // 背对飞行物：近战没朝箭头那边挥，不该迎击
+            // 背对时：飞行物落点是自己脚下，自己脚下也在近战攻击格里，
+            // 按「包含源头」的规则仍然会迎击。这里把这个结果锁住，改动要同步说
             var s2 = NewState();
             var back = Spawn(s2, 1, CharacterLibrary.Warrior(), 3, 5, Facing.Down);
             var archer2 = Spawn(s2, 2, CharacterLibrary.Archer(), 3, 3, Facing.Down);
@@ -1246,7 +1247,21 @@ namespace Tianqi.ConsoleApp
             Add(p2, back, CardLibrary.Attack, Facing.Down);
             Add(p2, archer2, CardLibrary.Attack, Facing.Down);
             var r2 = ActionRoundResolver.Resolve(s2, p2, 1);
-            Check("背对时不触发精准攻击", !r2.Log.Exists(l => l.Contains("精准")));
+            Check("按包含脚下的规则，背对也会迎击", r2.Log.Exists(l => l.Contains("精准")));
+
+            // 攻击是 8 向的，斜着也能打
+            var s3 = NewState();
+            var diag = Spawn(s3, 1, CharacterLibrary.Warrior(), 3, 5, Facing.Up);
+            var diagFoe = Spawn(s3, 2, CharacterLibrary.Archer(), 4, 4, Facing.Down);
+            diag.OnBigRoundStart();
+            diagFoe.OnBigRoundStart();
+            diag.OnSmallRoundStart();
+            diagFoe.OnSmallRoundStart();
+
+            var p3 = new List<PlannedAction>();
+            Add(p3, diag, CardLibrary.Attack, Facing.UpRight);
+            ActionRoundResolver.Resolve(s3, p3, 1);
+            Check("斜向攻击能打中斜角", diagFoe.Hp < diagFoe.Panel.MaxHp);
 
             Console.WriteLine();
             Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");

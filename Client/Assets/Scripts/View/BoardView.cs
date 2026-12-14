@@ -94,6 +94,9 @@ namespace Tianqi.Client
         /// <summary>当前播到第几个行动轮</summary>
         private int _resolveRound;
 
+        /// <summary>弹反时等玩家点格子定方向的攻击，null 表示没在等</summary>
+        private PlannedAction _awaitCounter;
+
         /// <summary>当前行动轮的过程文字</summary>
         private readonly List<string> _roundLines = new List<string>();
 
@@ -478,8 +481,21 @@ namespace Tianqi.Client
                 yield return AnimateMove(starts);
                 yield return WaitResolve(0.45f);
 
-                // 弹反、放置物触发排到下一轮
-                pending.AddRange(result.ExtraActions);
+                // 弹反由玩家自己定方向；AI 的弹沿用规则给的朝向
+                for (int i = 0; i < result.ExtraActions.Count; i++)
+                {
+                    var ex = result.ExtraActions[i];
+                    if (ex.Card == CardLibrary.Counter && ex.Actor != null && ex.Actor.Id == PlayerId)
+                    {
+                        _awaitCounter = ex;
+                        _statusLine = "弹反：点一个格子定方向，Esc 保持原朝向";
+                        while (_awaitCounter != null) yield return null;
+                    }
+
+                    pending.Add(ex);
+                }
+
+                // 放置物触发排到下一轮
                 pending.AddRange(_state.CheckTriggers(round));
 
                 round++;
@@ -577,6 +593,41 @@ namespace Tianqi.Client
             if (Input.GetKeyDown(KeyCode.Tab)) _showLog = !_showLog;
 
             if (_phase != Phase.Battle || _gameOver) return;
+
+            // 弹反在等玩家定方向：点格子选朝向，Esc 用默认朝向
+            if (_awaitCounter != null)
+            {
+                if (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.Space))
+                {
+                    _awaitCounter = null;
+                }
+                else if (Input.GetMouseButtonDown(0))
+                {
+                    var counterCam = Camera.main;
+                    if (counterCam != null)
+                    {
+                        var cw = counterCam.ScreenToWorldPoint(Input.mousePosition);
+                        int cx = Mathf.RoundToInt(cw.x);
+                        int cy = Size - 1 - Mathf.RoundToInt(cw.y);
+
+                        if (cx >= 0 && cx < Size && cy >= 0 && cy < Size)
+                        {
+                            var cell = new GridPos(cx, cy);
+                            if (cell == _player.Pos)
+                            {
+                                _awaitCounter = null; // 点自己脚下 = 保持当前朝向
+                            }
+                            else if (Directions.TryFromOffset(cell.X - _player.Pos.X, cell.Y - _player.Pos.Y, out var cd))
+                            {
+                                _awaitCounter.Facing = cd;
+                                _awaitCounter = null;
+                            }
+                        }
+                    }
+                }
+
+                return;
+            }
 
             // 结算播放中：左键或空格跳过当前轮，Esc 跳掉剩下全部
             if (_resolving)
@@ -855,7 +906,9 @@ namespace Tianqi.Client
                 GUI.Label(new Rect(rect.x + 16f, rect.y + 38f + i * 21f, w - 32f, 22f), _roundLines[i], _tipStyle);
             }
 
-            GUI.Label(new Rect(rect.x, rect.yMax - 22f, w, 18f), "空格 跳过本轮　　Esc 跳过全部", _cardSubStyle);
+            GUI.Label(new Rect(rect.x, rect.yMax - 22f, w, 18f),
+                _awaitCounter != null ? "弹反：点一个格子定方向　　Esc 保持原朝向" : "空格 跳过本轮　　Esc 跳过全部",
+                _cardSubStyle);
         }
 
         private void DrawGameOver()
@@ -888,6 +941,7 @@ namespace Tianqi.Client
             _resolving = false;
             _skipResolve = false;
             _skipRound = false;
+            _awaitCounter = null;
             _roundLines.Clear();
 
             ClearBoard();
