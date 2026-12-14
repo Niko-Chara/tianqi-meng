@@ -76,6 +76,9 @@ namespace Tianqi.ConsoleApp
                 case "shield":
                     RunShield();
                     break;
+                case "undo":
+                    RunUndo();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -745,6 +748,105 @@ namespace Tianqi.ConsoleApp
             Console.WriteLine($"结束后护盾 {shielded.Shield}，生命 {shielded.Hp}");
         }
 
+        /// <summary>撤销：还手牌、退速度、退槽位、清冷却</summary>
+        private static void RunUndo()
+        {
+            var state = NewState();
+
+            var warrior = new Combatant(1, CharacterLibrary.Warrior())
+            {
+                Pos = new GridPos(3, 4),
+                Facing = Facing.Up
+            };
+            warrior.OnBigRoundStart();
+            warrior.OnSmallRoundStart();
+
+            var dummyDef = Define("dummy", "木桩", 2, 3, AttackProfile.Melee());
+            Spawn(state, 2, dummyDef, 3, 1, Facing.Down);
+
+            Console.WriteLine($"起手 速度 {warrior.SpeedLeft}/{warrior.EffectiveSpeed}  槽位 {warrior.UsedSlots}  手牌 {warrior.Hand.Count}");
+
+            var plan = new List<PlannedAction>();
+
+            Add(plan, warrior, CardLibrary.Attack, Facing.Up);
+            Check("第一张攻击占 2 号槽", plan.Count == 1 && warrior.UsedSlots == SlotMask.S2);
+            Check("攻击扣 1 速", warrior.SpeedLeft == warrior.EffectiveSpeed - 1);
+
+            Add(plan, warrior, CardLibrary.Attack, Facing.Up);
+            Check("第二张攻击占 4 号槽", plan.Count == 2 && warrior.UsedSlots == (SlotMask.S2 | SlotMask.S4));
+
+            int handBeforeBlock = warrior.Hand.Count;
+            Add(plan, warrior, CardLibrary.Block, Facing.Up);
+            Check("槽位被攻击占满后格挡打不出", plan.Count == 2 && warrior.Hand.Count == handBeforeBlock);
+
+            // 撤回第二张攻击
+            int handBeforeUndo = warrior.Hand.Count;
+            var last = plan[plan.Count - 1];
+            plan.RemoveAt(plan.Count - 1);
+            warrior.RefundCard(last.Card, last.TakenSlots);
+
+            Check("撤销后 4 号槽空出来", warrior.UsedSlots == SlotMask.S2);
+            Check("撤销后退回 1 速", warrior.SpeedLeft == warrior.EffectiveSpeed - 1);
+            Check("撤销后手牌多回一张", warrior.Hand.Count == handBeforeUndo + 1);
+
+            Add(plan, warrior, CardLibrary.Block, Facing.Up);
+            Check("槽位松开后格挡改占 3+4", plan.Count == 2 && warrior.UsedSlots == (SlotMask.S2 | SlotMask.S3 | SlotMask.S4));
+
+            Add(plan, warrior, CardLibrary.Move, Facing.Up);
+            Check("移动不占槽", plan.Count == 3 && warrior.UsedSlots == (SlotMask.S2 | SlotMask.S3 | SlotMask.S4));
+
+            // 技能冷却：撤销后应当回到手上，下个小回合还能出
+            var skill = CharacterLibrary.WarriorSkills()[0];
+            warrior.Skills.Add(skill);
+            warrior.OnSmallRoundStart();
+
+            var skillPlan = new List<PlannedAction>();
+            Add(skillPlan, warrior, skill, Facing.Up);
+            Check("技能能进手并打出", skillPlan.Count == 1);
+            Check("技能打出后进冷却", warrior.Cooldowns.TryGetValue(skill.Id, out int cd) && cd > 0);
+
+            var used = skillPlan[0];
+            warrior.RefundCard(used.Card, used.TakenSlots);
+            Check("撤销后冷却清零", !warrior.Cooldowns.TryGetValue(skill.Id, out int cd2) || cd2 == 0);
+
+            warrior.OnSmallRoundStart();
+            Check("下个小回合技能回到手上", warrior.Hand.Contains(skill));
+
+            // 消耗牌：撤销要把库存还回去
+            var potion = new CardDef
+            {
+                Id = "potion",
+                Name = "药水",
+                Kind = CardKind.Consumable,
+                SpeedCost = 1
+            };
+            warrior.ConsumableCard = potion;
+            warrior.OnBigRoundStart();
+            warrior.OnSmallRoundStart();
+
+            int stockBefore = warrior.ConsumableLeft;
+            var potionPlan = new List<PlannedAction>();
+            Add(potionPlan, warrior, potion, Facing.Up);
+            Check("消耗牌打出扣库存", potionPlan.Count == 1 && warrior.ConsumableLeft == stockBefore - 1);
+
+            var potionUsed = potionPlan[0];
+            warrior.RefundCard(potionUsed.Card, potionUsed.TakenSlots);
+            Check("撤销消耗牌还库存", warrior.ConsumableLeft == stockBefore);
+
+            Console.WriteLine();
+            Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
+        }
+
+        private static int checks;
+        private static int passes;
+
+        private static void Check(string label, bool ok)
+        {
+            checks++;
+            if (ok) passes++;
+            Console.WriteLine($"[{(ok ? "OK" : "FAIL")}] {label}");
+        }
+
         private static Combatant NearestEnemy(BattleState state, Combatant self)
         {
             Combatant best = null;
@@ -839,27 +941,8 @@ namespace Tianqi.ConsoleApp
 
         private static void Add(List<PlannedAction> list, Combatant c, CardDef card, Facing facing)
         {
-            if (!c.CanPaySpeed(card.SpeedCost)) return;
-            if (!c.TakeFromHand(card)) return; // 手上没有这张就打不出
-
-            if (!c.TryReserveSlots(card, out _))
-            {
-                c.Hand.Add(card); // 槽位不够，牌还回去
-                return;
-            }
-
-            c.SpeedLeft -= card.SpeedCost;
-            c.PutOnCooldown(card);
-
-            list.Add(new PlannedAction
-            {
-                Actor = c,
-                Card = card,
-                Facing = facing,
-                Priority = PriorityOf(card)
-            });
+            // 统一走 SimpleAi，别在这里再抄一份占槽逻辑
+            SimpleAi.AddCard(list, c, card, facing);
         }
-
-        private static ActionPriority PriorityOf(CardDef card) => CardPriority.Of(card);
     }
 }

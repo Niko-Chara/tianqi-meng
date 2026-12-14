@@ -17,6 +17,9 @@ namespace Tianqi.Core.Battle
 
         public ActionPriority Priority = ActionPriority.Attack;
 
+        /// <summary>这张牌实际占掉的槽位，撤销时要按原样退回去</summary>
+        public SlotMask TakenSlots = SlotMask.None;
+
         /// <summary>弹反产生的额外动作，不占正常排程</summary>
         public bool IsExtra;
 

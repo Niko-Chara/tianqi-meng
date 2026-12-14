@@ -55,7 +55,8 @@ namespace Tianqi.Core.Ai
             if (!c.CanPaySpeed(card.SpeedCost)) return false;
             if (!c.TakeFromHand(card)) return false;
 
-            if (!c.TryReserveSlots(card, out _))
+            SlotMask taken;
+            if (!c.TryReserveSlots(card, out taken))
             {
                 c.Hand.Add(card);
                 return false;
@@ -70,7 +71,8 @@ namespace Tianqi.Core.Ai
                 Card = card,
                 Facing = facing,
                 TargetCell = target ?? GridPos.Invalid,
-                Priority = CardPriority.Of(card)
+                Priority = CardPriority.Of(card),
+                TakenSlots = taken
             });
 
             return true;

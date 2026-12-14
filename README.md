@@ -25,7 +25,7 @@ dotnet build .\TianqiCore.csproj
 # 控制台
 dotnet run --project .\Console\TianqiConsole.csproj -- <场景>
 
-# 场景名：duel clash precise collide cross large blast thrown trap skill consume four replay html terrain full play
+# 场景名：duel clash precise collide cross large blast thrown trap skill consume four replay html terrain full fighters shield undo play
 ```
 
 ## Unity
@@ -37,6 +37,8 @@ dotnet run --project .\Console\TianqiConsole.csproj -- <场景>
 场景没了也不要紧，菜单「天启 / 生成棋盘场景」可以重新生成。
 
 现在能看到 7×7 棋盘和四个单位，点击格子显示单位信息。
+
+手牌是卡片式的：卡面显示类型色带、速度、占哪几个槽，打不出去的牌会压暗。鼠标悬停出说明，选中移动牌会点亮能走的格子。出完牌点右边「开打」，Esc 取消选择，右键或按钮撤销最后一张。
 
 ## 当前阶段
 

@@ -35,7 +35,7 @@ namespace Tianqi.Client
         private readonly HashSet<int> _rangeCells = new HashSet<int>();
 
         private GridPos _selected = GridPos.Invalid;
-        private string _statusLine = "点单位看攻击范围，点手牌出牌，然后按「开打」";
+        private string _statusLine = "点手牌出牌，点格子定方向，然后按「开打」";
         private string _hintLine = "";
 
         private int _bigRound = 1;
@@ -63,6 +63,18 @@ namespace Tianqi.Client
         private List<PlannedAction> _playerPlan = new List<PlannedAction>();
         private CardDef _pendingCard;
 
+        /// <summary>选中的是手牌里第几张。同名牌靠下标区分，靠引用会同时高亮两张</summary>
+        private int _pendingIndex = -1;
+
+        /// <summary>选中移动牌时，能走到的格子</summary>
+        private readonly HashSet<int> _moveCells = new HashSet<int>();
+
+        /// <summary>手牌区里可点的矩形，用来拦掉穿过去点棋盘</summary>
+        private readonly List<Rect> _uiBlockers = new List<Rect>();
+
+        /// <summary>圆角矩形贴图缓存，key 是尺寸打包</summary>
+        private readonly Dictionary<long, Texture2D> _roundTex = new Dictionary<long, Texture2D>();
+
         /// <summary>最近的结算记录，右上角滚动显示</summary>
         private readonly List<string> _logLines = new List<string>();
         private const int MaxLogLines = 14;
@@ -89,6 +101,12 @@ namespace Tianqi.Client
         private GUIStyle _logLineStyle;
         private GUIStyle _floatStyle;
         private GUIStyle _titleStyle;
+        private GUIStyle _cardNameStyle;
+        private GUIStyle _cardGlyphStyle;
+        private GUIStyle _cardSubStyle;
+        private GUIStyle _tipStyle;
+        private GUIStyle _tipTitleStyle;
+        private GUIStyle _chipStyle;
 
         private static readonly Color[] UnitColors =
         {
@@ -343,9 +361,11 @@ namespace Tianqi.Client
 
             _playerPlan = new List<PlannedAction>();
             _pendingCard = null;
+            _pendingIndex = -1;
+            _moveCells.Clear();
             _committing = true;
             _hintLine = "";
-            _statusLine = $"大回合 {_bigRound} · 小回合 {_smallRound}：点手牌出牌，点格子定方向，出完点「开打」";
+            _statusLine = $"大回合 {_bigRound} · 小回合 {_smallRound}：点手牌，点格子定方向，出完点「开打」。Esc 取消选择，右键撤销";
             RefreshCells();
         }
 
@@ -459,7 +479,25 @@ namespace Tianqi.Client
 
             if (_phase != Phase.Battle || _gameOver) return;
 
+            if (Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1))
+            {
+                if (_pendingCard != null)
+                {
+                    ClearPending("已取消选择");
+                }
+                else if (_playerPlan.Count > 0 && _committing)
+                {
+                    UndoLastAction();
+                }
+                return;
+            }
+
             if (!Input.GetMouseButtonDown(0)) return;
+
+            // 手牌和按钮压在屏幕下方，点在它们身上不能穿透到棋盘
+            var guiMouse = new Vector2(Input.mousePosition.x, Screen.height - Input.mousePosition.y);
+            for (int i = 0; i < _uiBlockers.Count; i++)
+                if (_uiBlockers[i].Contains(guiMouse)) return;
 
             var cam = Camera.main;
             if (cam == null) return;
@@ -495,6 +533,8 @@ namespace Tianqi.Client
                 {
                     _statusLine = $"排入 {_pendingCard.Name}，朝 {dir}，剩余速度 {_player.SpeedLeft}/{_player.EffectiveSpeed}";
                     _pendingCard = null;
+                    _pendingIndex = -1;
+                    _moveCells.Clear();
                 }
                 else
                 {
@@ -516,11 +556,70 @@ namespace Tianqi.Client
             RefreshCells();
         }
 
-        private void OnCardClicked(CardDef card)
+        private void OnCardClicked(CardDef card, int index)
         {
             if (!_committing) return;
+
+            if (_pendingIndex == index)
+            {
+                ClearPending("已取消选择");
+                return;
+            }
+
             _pendingCard = card;
-            _statusLine = $"已选 {card.Name}，点一个格子决定方向";
+            _pendingIndex = index;
+            _selected = GridPos.Invalid;
+            _rangeCells.Clear();
+            RebuildMoveHints(card);
+
+            _statusLine = card.Kind == CardKind.Move
+                ? $"已选 {card.Name}，点绿格走过去"
+                : $"已选 {card.Name}，点一个格子决定朝向";
+
+            RefreshCells();
+        }
+
+        private void ClearPending(string why)
+        {
+            _pendingCard = null;
+            _pendingIndex = -1;
+            _moveCells.Clear();
+            _statusLine = why;
+            RefreshCells();
+        }
+
+        /// <summary>撤销最后排入的一张牌</summary>
+        private void UndoLastAction()
+        {
+            if (_playerPlan.Count == 0) return;
+
+            var last = _playerPlan[_playerPlan.Count - 1];
+            _playerPlan.RemoveAt(_playerPlan.Count - 1);
+            _player.RefundCard(last.Card, last.TakenSlots);
+
+            ClearPending($"撤销 {last.Card.Name}，速度回到 {_player.SpeedLeft}/{_player.EffectiveSpeed}");
+        }
+
+        /// <summary>选中移动牌时点亮能走的格子</summary>
+        private void RebuildMoveHints(CardDef card)
+        {
+            _moveCells.Clear();
+            if (card == null || card.Kind != CardKind.Move || _player == null || _state == null) return;
+
+            int steps = Mathf.Max(1, _player.Def.MoveDistance);
+
+            for (int i = 0; i < 8; i++)
+            {
+                Directions.ToOffset((Facing)i, out int dx, out int dy);
+
+                for (int s = 1; s <= steps; s++)
+                {
+                    var p = _player.Pos.Offset(dx * s, dy * s);
+                    if (!_state.Map.IsWalkable(p)) break;
+                    if (_state.At(p) != null) break;
+                    _moveCells.Add(Key(p));
+                }
+            }
         }
 
         // ------------------------------------------------------------ 渲染
@@ -580,6 +679,7 @@ namespace Tianqi.Client
 
                 if (key == Key(_selected)) kv.Value.color = new Color(0.42f, 0.42f, 0.58f);
                 else if (_rangeCells.Contains(key)) kv.Value.color = new Color(0.55f, 0.26f, 0.28f);
+                else if (_moveCells.Contains(key)) kv.Value.color = new Color(0.22f, 0.40f, 0.32f);
                 else kv.Value.color = CellColor(p);
             }
         }
@@ -902,42 +1002,511 @@ namespace Tianqi.Client
 
         private void DrawHand()
         {
-            if (!_committing || _player == null || !_player.Alive) return;
+            _uiBlockers.Clear();
+            if (_player == null) return;
 
-            const int w = 112;
-            const int h = 46;
-            const int gap = 6;
+            if (!_committing || !_player.Alive) return;
+
+            float h = Mathf.Clamp(Screen.height * 0.185f, 124f, 176f);
+            float w = Mathf.Round(h * 0.70f);
+            float gap = Mathf.Clamp(Screen.width * 0.006f, 6f, 12f);
 
             int count = _player.Hand.Count;
-            int total = count * (w + gap) - gap;
-            int startX = (Screen.width - total) / 2;
-            int y = Screen.height - 92;
+
+            // 左边留给槽位面板，右边留给开打按钮
+            const float leftReserve = 210f;
+            const float rightReserve = 200f;
+            float avail = Screen.width - leftReserve - rightReserve;
+            if (count > 0 && count * w + (count - 1) * gap > avail)
+                w = Mathf.Max(64f, (avail - (count - 1) * gap) / count);
+
+            float total = count * w + Mathf.Max(0, count - 1) * gap;
+            float startX = leftReserve + (avail - total) * 0.5f;
+            float y = Screen.height - 16f - h;
+
+            // 悬停判定要连抬起来的那一截一起算，否则鼠标停在顶端会来回抖
+            var mouse = Event.current.mousePosition;
+            int hovered = -1;
+            for (int i = 0; i < count; i++)
+            {
+                if (new Rect(startX + i * (w + gap), y - 16f, w, h + 16f).Contains(mouse))
+                {
+                    hovered = i;
+                    break;
+                }
+            }
+
+            var slotRect = new Rect(16f, y + h * 0.5f - 46f, 178f, 92f);
+            _uiBlockers.Add(slotRect);
+            DrawSlotPanel(slotRect);
+
+            DrawPlanStrip(y - 34f);
 
             for (int i = 0; i < count; i++)
             {
                 var card = _player.Hand[i];
                 var rect = new Rect(startX + i * (w + gap), y, w, h);
-                var text = $"{card.Name}\n{card.SpeedCost} 速" + (card == _pendingCard ? "\n选中" : "");
 
-                bool affordable = _player.CanPaySpeed(card.SpeedCost);
-                GUI.backgroundColor = card == _pendingCard
-                    ? new Color(0.95f, 0.78f, 0.38f)
-                    : (affordable ? new Color(0.30f, 0.36f, 0.52f) : new Color(0.24f, 0.24f, 0.28f));
+                bool selected = i == _pendingIndex;
+                if (selected) rect.y -= 14f;
+                else if (i == hovered) rect.y -= 8f;
 
-                if (GUI.Button(rect, text, _buttonStyle)) OnCardClicked(card);
+                DrawCard(rect, card, selected, i == hovered);
+
+                // 判定框用画出来的实际位置，抬起来的部分也要算进去
+                _uiBlockers.Add(new Rect(rect.x, rect.y, rect.width, rect.height));
+
+                if (i == hovered && Event.current.type == EventType.MouseDown && Event.current.button == 0)
+                {
+                    OnCardClicked(card, i);
+                    Event.current.Use();
+                }
             }
 
-            GUI.backgroundColor = new Color(0.36f, 0.52f, 0.40f);
-
-            if (GUI.Button(new Rect((Screen.width - 150) / 2, Screen.height - 40, 150, 32), "开打", _buttonStyle))
+            if (hovered >= 0 && hovered < count)
             {
-                EndSmallRound();
+                var baseRect = new Rect(startX + hovered * (w + gap), y, w, h);
+                DrawCardTip(_player.Hand[hovered], baseRect);
             }
 
+            bool canFire = _pendingCard == null;
+            var fireRect = new Rect(Screen.width - 16f - 176f, y + h * 0.5f - 30f, 176f, 58f);
+            _uiBlockers.Add(fireRect);
+
+            GUI.backgroundColor = canFire
+                ? new Color(0.40f, 0.62f, 0.44f)
+                : new Color(0.26f, 0.28f, 0.26f);
+
+            if (GUI.Button(fireRect, "开 打", _buttonStyle) && canFire) EndSmallRound();
             GUI.backgroundColor = Color.white;
 
-            GUI.Label(new Rect(16, Screen.height - 40, 260, 26),
-                $"速度 {_player.SpeedLeft}/{_player.EffectiveSpeed}    槽位 {_player.UsedSlots}", _labelStyle);
+            if (_playerPlan.Count > 0)
+            {
+                var undoRect = new Rect(fireRect.x, fireRect.y + 64f, 176f, 28f);
+                _uiBlockers.Add(undoRect);
+
+                if (GUI.Button(undoRect, "撤销最后一张", _chipStyle)) UndoLastAction();
+            }
+            else if (_pendingCard != null)
+            {
+                GUI.Label(new Rect(fireRect.x - 4f, fireRect.y + 64f, 184f, 28f), "先点格子定朝向", _chipStyle);
+            }
+        }
+
+        // ------------------------------------------------------------ 卡牌绘制
+
+        private void DrawCard(Rect rect, CardDef card, bool selected, bool hovered)
+        {
+            bool affordable = _player.CanPaySpeed(card.SpeedCost);
+            bool fits = TryPreviewPattern(_player, card, out var taken);
+            bool playable = affordable && fits;
+
+            float dim = playable ? 1f : 0.45f;
+            var kind = KindColor(card.Kind);
+
+            var frame = selected
+                ? new Color(0.97f, 0.80f, 0.36f)
+                : (hovered && playable
+                    ? new Color(0.76f, 0.83f, 0.96f)
+                    : new Color(0.20f, 0.21f, 0.28f));
+
+            RoundRect(rect, frame, 12);
+
+            var inner = new Rect(rect.x + 3f, rect.y + 3f, rect.width - 6f, rect.height - 6f);
+            RoundRect(inner, Dim(new Color(0.14f, 0.15f, 0.20f), dim), 10);
+
+            // 顶部色带，放大字
+            float bh = Mathf.Round(inner.height * 0.40f);
+            var banner = new Rect(inner.x + 4f, inner.y + 4f, inner.width - 8f, bh);
+            RoundRect(banner, Dim(kind, dim), 8);
+
+            GUI.color = new Color(1f, 1f, 1f, playable ? 1f : 0.55f);
+            GUI.Label(banner, GlyphOf(card), _cardGlyphStyle);
+            GUI.color = Color.white;
+
+            GUI.color = new Color(0.94f, 0.94f, 1f, playable ? 1f : 0.5f);
+            GUI.Label(new Rect(inner.x + 4f, banner.yMax + 2f, inner.width - 8f, 22f), card.Name, _cardNameStyle);
+
+            GUI.color = new Color(0.74f, 0.76f, 0.86f, playable ? 1f : 0.4f);
+            GUI.Label(new Rect(inner.x + 4f, banner.yMax + 24f, inner.width - 8f, 34f), ShortLine(card), _cardSubStyle);
+            GUI.color = Color.white;
+
+            float bottom = inner.yMax - 22f;
+
+            GUI.color = new Color(0.74f, 0.76f, 0.86f, playable ? 1f : 0.4f);
+            GUI.Label(new Rect(inner.x + 6f, bottom, 38f, 18f), $"{card.SpeedCost}速", _cardSubStyle);
+            GUI.color = Color.white;
+
+            var pipArea = new Rect(inner.xMax - 10f - 44f, bottom + 4f, 44f, 12f);
+            DrawSlotPips(pipArea, card, taken, dim);
+
+            // 打不出去的牌压暗一层，不用文字解释
+            if (!playable) RoundRect(inner, new Color(0.04f, 0.04f, 0.06f, 0.45f), 10);
+        }
+
+        /// <summary>卡面中间那行短说明</summary>
+        private string ShortLine(CardDef card)
+        {
+            if (card.Kind == CardKind.Skill && card.OwnAttack == null)
+            {
+                if (card.SelfStatus != null) return "增益";
+                if (card.Placable != null) return "放置";
+                if (card.ChargesOnAttack) return "冲锋";
+            }
+
+            switch (card.Kind)
+            {
+                case CardKind.Move:
+                    return $"走 {Mathf.Max(1, _player.Def.MoveDistance)} 格";
+
+                case CardKind.Block:
+                    return "免伤 + 弹反";
+
+                case CardKind.Rest:
+                    return "结束行动";
+
+                case CardKind.Attack:
+                case CardKind.Skill:
+                {
+                    var p = card.OwnAttack ?? _player.Def.BasicAttack;
+                    if (p == null) return "";
+
+                    string shape = p.Shape == ShapeKind.Around ? $"周围 {p.Distance}" : $"{p.Distance} 格";
+                    return $"伤 {_player.EffectiveAttack + card.DamageBonus}\n{shape}";
+                }
+
+                case CardKind.Consumable:
+                    return $"剩 {_player.ConsumableLeft} 张";
+
+                case CardKind.Place:
+                    return "放东西";
+
+                default:
+                    return "";
+            }
+        }
+
+        private void DrawSlotPips(Rect area, CardDef card, SlotMask taken, float dim)
+        {
+            if (card.SlotPatterns == null || card.SlotPatterns.Length == 0)
+            {
+                GUI.color = new Color(0.52f, 0.72f, 0.60f, dim);
+                GUI.Label(new Rect(area.x - 8f, area.y - 3f, area.width + 10f, 16f), "不占槽", _cardSubStyle);
+                GUI.color = Color.white;
+                return;
+            }
+
+            for (int i = 0; i < 4; i++)
+            {
+                var pip = new Rect(area.x + i * 11f, area.y + 3f, 8f, 8f);
+                bool on = (taken & (SlotMask)(1 << i)) != 0;
+
+                GUI.color = on
+                    ? new Color(0.97f, 0.82f, 0.42f, dim)
+                    : new Color(0.30f, 0.31f, 0.40f, dim * 0.85f);
+
+                GUI.DrawTexture(pip, Texture2D.whiteTexture);
+            }
+
+            GUI.color = Color.white;
+        }
+
+        private void DrawSlotPanel(Rect rect)
+        {
+            RoundRect(rect, new Color(0.10f, 0.10f, 0.14f, 0.92f), 12);
+
+            GUI.Label(new Rect(rect.x + 12f, rect.y + 6f, rect.width - 24f, 18f), "槽位", _cardSubStyle);
+
+            for (int i = 0; i < 4; i++)
+            {
+                var pip = new Rect(rect.x + 12f + i * 38f, rect.y + 26f, 32f, 26f);
+                bool used = (_player.UsedSlots & (SlotMask)(1 << i)) != 0;
+
+                RoundRect(pip, used ? new Color(0.95f, 0.80f, 0.42f) : new Color(0.21f, 0.22f, 0.29f), 6);
+
+                GUI.color = used ? new Color(0.10f, 0.09f, 0.05f) : new Color(0.60f, 0.62f, 0.72f);
+                GUI.Label(pip, (i + 1).ToString(), _cardSubStyle);
+                GUI.color = Color.white;
+            }
+
+            GUI.Label(new Rect(rect.x + 12f, rect.y + 60f, rect.width - 24f, 22f),
+                $"速度 {_player.SpeedLeft}/{_player.EffectiveSpeed}", _chipStyle);
+        }
+
+        private void DrawPlanStrip(float y)
+        {
+            if (_playerPlan == null || _playerPlan.Count == 0) return;
+
+            const float cw = 86f;
+            const float ch = 26f;
+            const float cgap = 6f;
+
+            int n = _playerPlan.Count;
+            float total = n * cw + (n - 1) * cgap;
+            float x = (Screen.width - total) * 0.5f;
+
+            RoundRect(new Rect(x - 10f, y - 3f, total + 20f, ch + 8f), new Color(0.09f, 0.09f, 0.13f, 0.88f), 8);
+
+            for (int i = 0; i < n; i++)
+            {
+                var a = _playerPlan[i];
+                var rect = new Rect(x + i * (cw + cgap), y + 1f, cw, ch);
+                RoundRect(rect, Dim(KindColor(a.Card.Kind), 0.9f), 6);
+
+                GUI.Label(rect, a.Card.Name + FacingArrow(a.Facing), _chipStyle);
+            }
+        }
+
+        private void DrawCardTip(CardDef card, Rect cardRect)
+        {
+            var lines = DescribeCard(card);
+
+            const float w = 272f;
+            float h = 34f + lines.Count * 19f + 6f;
+
+            float x = Mathf.Clamp(cardRect.center.x - w * 0.5f, 8f, Screen.width - w - 8f);
+            float y = Mathf.Max(8f, cardRect.y - h - 10f);
+
+            var rect = new Rect(x, y, w, h);
+            RoundRect(rect, new Color(0.06f, 0.06f, 0.09f, 0.97f), 10);
+            RoundRect(new Rect(rect.x + 2f, rect.y + 2f, rect.width - 4f, 3f), KindColor(card.Kind), 2);
+
+            GUI.Label(new Rect(rect.x + 12f, rect.y + 7f, rect.width - 24f, 22f), card.Name, _tipTitleStyle);
+
+            for (int i = 0; i < lines.Count; i++)
+            {
+                GUI.Label(new Rect(rect.x + 12f, rect.y + 31f + i * 19f, rect.width - 24f, 20f),
+                    lines[i], _tipStyle);
+            }
+        }
+
+        private List<string> DescribeCard(CardDef card)
+        {
+            var lines = new List<string>
+            {
+                $"速度 {card.SpeedCost}" + (card.Cooldown > 0 ? $"　冷却 {card.Cooldown} 小回合" : ""),
+                SlotText(card)
+            };
+
+            switch (card.Kind)
+            {
+                case CardKind.Move:
+                    lines.Add($"朝选定方向走 {Mathf.Max(1, _player.Def.MoveDistance)} 格");
+                    lines.Add("撞人或撞障碍就停");
+                    break;
+
+                case CardKind.Block:
+                    lines.Add("对上敌人攻击方向：完全免伤");
+                    lines.Add("且本轮无敌，并弹反一次");
+                    lines.Add("没对上：吃全额伤害，格挡结束");
+                    break;
+
+                case CardKind.Rest:
+                    lines.Add("本行动轮不产生位移");
+                    lines.Add("速度省着，但牌不会留到下轮");
+                    break;
+
+                case CardKind.Attack:
+                    AddAttackLines(lines, card.OwnAttack ?? _player.Def.BasicAttack, card.DamageBonus);
+                    break;
+
+                case CardKind.Skill:
+                    if (card.OwnAttack != null) AddAttackLines(lines, card.OwnAttack, card.DamageBonus);
+                    else if (card.SelfStatus != null) lines.Add($"给自己挂「{card.SelfStatus.Name}」");
+                    else if (card.ChargesOnAttack) lines.Add("本小回合攻击冲到最远格");
+                    else if (card.Placable != null) lines.Add($"放置「{card.Placable.Name}」");
+                    else lines.Add("增益类，不产生位移");
+                    break;
+
+                case CardKind.Consumable:
+                    lines.Add($"本大回合还剩 {_player.ConsumableLeft} 张");
+                    break;
+
+                case CardKind.Place:
+                    if (card.Placable != null) lines.Add($"放置 {card.Placable.Name}");
+                    break;
+            }
+
+            return lines;
+        }
+
+        private void AddAttackLines(List<string> lines, AttackProfile profile, int bonus)
+        {
+            if (profile == null) return;
+
+            lines.Add($"{AttackKindName(profile.Kind)}　{ShapeText(profile)}");
+            lines.Add($"伤害 {_player.EffectiveAttack + bonus}");
+        }
+
+        private static string AttackKindName(AttackKind kind)
+        {
+            switch (kind)
+            {
+                case AttackKind.Melee: return "近战";
+                case AttackKind.SmallProjectile: return "小型飞行物";
+                case AttackKind.LargeProjectile: return "大型飞行物";
+                case AttackKind.Thrown: return "投掷物";
+                case AttackKind.Spell: return "法术";
+                default: return "未知";
+            }
+        }
+
+        private static string ShapeText(AttackProfile p)
+        {
+            switch (p.Shape)
+            {
+                case ShapeKind.Forward: return $"{p.Distance} 格直线";
+                case ShapeKind.Around: return $"周围 {p.Distance} 格";
+                case ShapeKind.Custom: return $"自定义 {p.Pattern?.Length ?? 0} 格";
+                default: return "";
+            }
+        }
+
+        private static string SlotText(CardDef card)
+        {
+            if (card.SlotPatterns == null || card.SlotPatterns.Length == 0) return "不占槽位";
+
+            var parts = new List<string>();
+            foreach (var p in card.SlotPatterns)
+            {
+                var nums = new List<string>();
+                for (int i = 0; i < 4; i++)
+                    if ((p & (SlotMask)(1 << i)) != 0) nums.Add((i + 1).ToString());
+                parts.Add(string.Join("+", nums.ToArray()));
+            }
+
+            return "占槽 " + string.Join(" 或 ", parts.ToArray());
+        }
+
+        /// <summary>预览这张牌会占哪些槽，逻辑跟 TryReserveSlots 一致但不改状态</summary>
+        private static bool TryPreviewPattern(Combatant c, CardDef card, out SlotMask taken)
+        {
+            taken = SlotMask.None;
+            if (card.SlotPatterns == null || card.SlotPatterns.Length == 0) return true;
+
+            foreach (var pattern in card.SlotPatterns)
+            {
+                if ((c.UsedSlots & pattern) == 0)
+                {
+                    taken = pattern;
+                    return true;
+                }
+            }
+
+            return false;
+        }
+
+        private static Color KindColor(CardKind kind)
+        {
+            switch (kind)
+            {
+                case CardKind.Move: return new Color(0.26f, 0.56f, 0.40f);
+                case CardKind.Attack: return new Color(0.72f, 0.29f, 0.29f);
+                case CardKind.Block: return new Color(0.26f, 0.45f, 0.74f);
+                case CardKind.Rest: return new Color(0.34f, 0.35f, 0.42f);
+                case CardKind.Skill: return new Color(0.52f, 0.34f, 0.70f);
+                case CardKind.Consumable: return new Color(0.22f, 0.58f, 0.62f);
+                case CardKind.Place: return new Color(0.62f, 0.48f, 0.24f);
+                default: return new Color(0.35f, 0.36f, 0.44f);
+            }
+        }
+
+        private static string GlyphOf(CardDef card)
+        {
+            switch (card.Kind)
+            {
+                case CardKind.Move: return "移";
+                case CardKind.Attack: return "攻";
+                case CardKind.Block: return "挡";
+                case CardKind.Rest: return "息";
+                case CardKind.Consumable: return "耗";
+                case CardKind.Place: return "置";
+                default: return string.IsNullOrEmpty(card.Name) ? "技" : card.Name.Substring(0, 1);
+            }
+        }
+
+        private static string FacingArrow(Facing f)
+        {
+            switch (f)
+            {
+                case Facing.Up: return " ↑";
+                case Facing.UpRight: return " ↗";
+                case Facing.Right: return " →";
+                case Facing.DownRight: return " ↘";
+                case Facing.Down: return " ↓";
+                case Facing.DownLeft: return " ↙";
+                case Facing.Left: return " ←";
+                case Facing.UpLeft: return " ↖";
+                default: return "";
+            }
+        }
+
+        private static Color Dim(Color c, float f) => new Color(c.r * f, c.g * f, c.b * f, c.a);
+
+        /// <summary>圆角矩形，缓存的贴图按尺寸出，不拉伸</summary>
+        private void RoundRect(Rect r, Color color, int radius)
+        {
+            int w = Mathf.Max(4, Mathf.RoundToInt(r.width));
+            int h = Mathf.Max(4, Mathf.RoundToInt(r.height));
+
+            GUI.color = color;
+            GUI.DrawTexture(new Rect(Mathf.Round(r.x), Mathf.Round(r.y), w, h), GetRoundTexture(w, h, radius));
+            GUI.color = Color.white;
+        }
+
+        private Texture2D GetRoundTexture(int w, int h, int radius)
+        {
+            long key = ((long)w << 40) | ((long)h << 20) | (long)radius;
+            if (_roundTex.TryGetValue(key, out var cached) && cached != null) return cached;
+
+            // 缓存别无限涨。尺寸其实很稳定，能走到这里说明窗口被反复拉过
+            if (_roundTex.Count > 96)
+            {
+                foreach (var t in _roundTex.Values) if (t != null) Destroy(t);
+                _roundTex.Clear();
+            }
+
+            var tex = MakeRoundTexture(w, h, radius);
+            _roundTex[key] = tex;
+            return tex;
+        }
+
+        /// <summary>画一个抗锯齿圆角矩形，白色，靠 GUI.color 上色</summary>
+        private static Texture2D MakeRoundTexture(int w, int h, int radius)
+        {
+            var tex = new Texture2D(w, h, TextureFormat.RGBA32, false)
+            {
+                filterMode = FilterMode.Bilinear,
+                wrapMode = TextureWrapMode.Clamp
+            };
+
+            radius = Mathf.Clamp(radius, 0, Mathf.Min(w, h) / 2);
+
+            var px = new Color32[w * h];
+            float halfW = w * 0.5f;
+            float halfH = h * 0.5f;
+
+            for (int y = 0; y < h; y++)
+            {
+                float dy = Mathf.Abs(y + 0.5f - halfH) - (halfH - radius);
+                float cy = dy > 0f ? dy : 0f;
+
+                for (int x = 0; x < w; x++)
+                {
+                    float dx = Mathf.Abs(x + 0.5f - halfW) - (halfW - radius);
+                    float cx = dx > 0f ? dx : 0f;
+
+                    // 圆角矩形的有向距离，负数在内部
+                    float d = Mathf.Sqrt(cx * cx + cy * cy) + Mathf.Min(Mathf.Max(dx, dy), 0f) - radius;
+                    float a = Mathf.Clamp01(0.5f - d);
+
+                    px[y * w + x] = new Color32(255, 255, 255, (byte)(a * 255f));
+                }
+            }
+
+            tex.SetPixels32(px);
+            tex.Apply();
+            return tex;
         }
 
         private void EnsureStyles()
@@ -988,6 +1557,53 @@ namespace Tianqi.Client
                 fontSize = 19,
                 alignment = TextAnchor.MiddleCenter,
                 normal = { textColor = new Color(0.92f, 0.92f, 0.98f) }
+            };
+
+            _cardNameStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 14,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+                clipping = TextClipping.Clip
+            };
+
+            _cardGlyphStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 26,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+                clipping = TextClipping.Clip
+            };
+
+            _cardSubStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 11,
+                alignment = TextAnchor.MiddleCenter,
+                clipping = TextClipping.Clip
+            };
+
+            _tipTitleStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 15,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleLeft,
+                normal = { textColor = new Color(0.95f, 0.95f, 1f) }
+            };
+
+            _tipStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 12,
+                alignment = TextAnchor.MiddleLeft,
+                clipping = TextClipping.Clip,
+                normal = { textColor = new Color(0.80f, 0.82f, 0.90f) }
+            };
+
+            _chipStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 12,
+                alignment = TextAnchor.MiddleCenter,
+                clipping = TextClipping.Clip,
+                normal = { textColor = new Color(0.88f, 0.90f, 0.98f) }
             };
         }
 

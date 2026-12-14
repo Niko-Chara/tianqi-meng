@@ -251,6 +251,22 @@ namespace Tianqi.Core.Battle
             return false;
         }
 
+        /// <summary>撤销一张已排入的牌：还手牌、退速度、退槽位、清冷却</summary>
+        public void RefundCard(CardDef card, SlotMask taken)
+        {
+            if (card == null) return;
+
+            Hand.Add(card);
+
+            SpeedLeft += card.SpeedCost;
+            if (SpeedLeft > EffectiveSpeed) SpeedLeft = EffectiveSpeed;
+
+            if (taken != SlotMask.None) UsedSlots &= ~taken;
+
+            if (card.Kind == CardKind.Consumable) ConsumableLeft++;
+            if (card.Cooldown > 0) Cooldowns[card.Id] = 0;
+        }
+
         public bool CanPaySpeed(int cost) => SpeedLeft >= cost;
 
         public override string ToString() => $"{Def.Name}#{Id}";
