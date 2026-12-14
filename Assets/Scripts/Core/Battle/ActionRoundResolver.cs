@@ -239,7 +239,11 @@ namespace Tianqi.Core.Battle
             foreach (var hit in atk.Hits)
             {
                 var target = hit.Key;
-                var tag = AttackResolver.TagsFromOrigin(atk.Origin, hit.Value);
+
+                // 投掷物从头顶落下，贴 Z 轴标签，格挡永远对不上
+                var tag = atk.Profile.Kind == AttackKind.Thrown
+                    ? DirTag.Over
+                    : AttackResolver.TagsFromOrigin(atk.Origin, hit.Value);
                 int dmg = atk.Damage;
 
                 if (result.Immune.Contains(target.Id))

@@ -34,6 +34,9 @@ namespace Tianqi.ConsoleApp
                 case "blast":
                     RunBlast();
                     break;
+                case "thrown":
+                    RunThrown();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -161,6 +164,30 @@ namespace Tianqi.ConsoleApp
             }, 1);
 
             Summary(state, big, dummy);
+        }
+
+        /// <summary>投掷物砸向正在格挡的人，验证格挡无效</summary>
+        private static void RunThrown()
+        {
+            var state = NewState();
+            var blockerDef = Define("blocker", "盾兵(格挡)", 2, 2, AttackProfile.Melee());
+            var throwerDef = Define("thrower", "投手(攻9)", 3, 3, AttackProfile.Thrown(4));
+
+            var blocker = Spawn(state, 1, blockerDef, 3, 4, Facing.Up);
+            var thrower = Spawn(state, 2, throwerDef, 3, 1, Facing.Down);
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) =>
+            {
+                var list = new List<PlannedAction>();
+                if (c.Id == 1)
+                    Add(list, c, CardLibrary.Block, Facing.Up);
+                else
+                    Add(list, c, CardLibrary.Attack, Facing.Down);
+                return list;
+            }, 1);
+
+            Summary(state, blocker, thrower);
         }
 
         private static IList<PlannedAction> PlanBoth(Combatant c, Facing first, Facing second)

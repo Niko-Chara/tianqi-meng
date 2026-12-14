@@ -71,5 +71,15 @@ namespace Tianqi.Core.Battle
                 Distance = length,
                 Hit = HitPolicy.First
             };
+
+        /// <summary>投掷物。从头顶落下，不可格挡、不可拼刀、不参与相撞</summary>
+        public static AttackProfile Thrown(int distance)
+            => new AttackProfile
+            {
+                Kind = AttackKind.Thrown,
+                Shape = ShapeKind.Forward,
+                Distance = distance,
+                Hit = HitPolicy.First
+            };
     }
 }

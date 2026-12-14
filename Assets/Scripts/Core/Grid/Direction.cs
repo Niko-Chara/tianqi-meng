@@ -26,7 +26,10 @@ namespace Tianqi.Core.Grid
         Up = 1 << 0,
         Down = 1 << 1,
         Left = 1 << 2,
-        Right = 1 << 3
+        Right = 1 << 3,
+
+        /// <summary>Z 轴，从头顶落下。格挡只有平面四向，所以天然对不上</summary>
+        Over = 1 << 4
     }
 
     public static class Directions
