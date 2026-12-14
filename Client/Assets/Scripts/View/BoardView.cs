@@ -26,6 +26,9 @@ namespace Tianqi.Client
         private readonly Dictionary<int, GameObject> _unitObjects = new Dictionary<int, GameObject>();
         private readonly Dictionary<int, GameObject> _facingObjects = new Dictionary<int, GameObject>();
         private readonly Dictionary<int, SpriteRenderer> _cellRenderers = new Dictionary<int, SpriteRenderer>();
+
+        /// <summary>有自定义立绘的单位，渲染方式跟色块不一样</summary>
+        private readonly HashSet<int> _customSprites = new HashSet<int>();
         private readonly HashSet<int> _rangeCells = new HashSet<int>();
 
         private GridPos _selected = GridPos.Invalid;
@@ -172,6 +175,22 @@ namespace Tianqi.Client
             }
         }
 
+        /// <summary>
+        /// 按 Id 尝试加载自定义立绘：Assets/Resources/Units/unit_N.png
+        /// 找不到就退回纯色方块
+        /// </summary>
+        private static Sprite LoadUnitSprite(int id)
+        {
+            var tex = Resources.Load<Texture2D>($"Units/unit_{id}");
+            if (tex == null) return null;
+
+            return Sprite.Create(
+                tex,
+                new Rect(0f, 0f, tex.width, tex.height),
+                new Vector2(0.5f, 0.5f),
+                tex.width); // PixelsPerUnit 取图宽，让一张图正好铺满一格
+        }
+
         private void BuildUnits()
         {
             foreach (var c in _state.Combatants)
@@ -179,11 +198,23 @@ namespace Tianqi.Client
                 var go = new GameObject($"unit_{c.Id}");
                 go.transform.SetParent(transform, false);
                 go.transform.position = World(c.Pos);
-                go.transform.localScale = Vector3.one * 0.62f;
+                go.transform.localScale = Vector3.one * 0.9f;
 
                 var sr = go.AddComponent<SpriteRenderer>();
-                sr.sprite = _unitSprite;
-                sr.color = UnitColors[(c.Id - 1) % UnitColors.Length];
+
+                var custom = LoadUnitSprite(c.Id);
+                if (custom != null)
+                {
+                    sr.sprite = custom;
+                    sr.color = Color.white;
+                    _customSprites.Add(c.Id);
+                }
+                else
+                {
+                    sr.sprite = _unitSprite;
+                    sr.color = UnitColors[(c.Id - 1) % UnitColors.Length];
+                }
+
                 sr.sortingOrder = 2;
 
                 _unitObjects[c.Id] = go;
@@ -378,13 +409,23 @@ namespace Tianqi.Client
                 if (!_unitObjects.TryGetValue(c.Id, out var go)) continue;
 
                 go.transform.position = World(c.Pos);
-                go.transform.localScale = c.Id == PlayerId ? Vector3.one * 0.68f : Vector3.one * 0.58f;
+
+                bool custom = _customSprites.Contains(c.Id);
+                go.transform.localScale = Vector3.one * (custom ? 0.92f : (c.Id == PlayerId ? 0.68f : 0.58f));
 
                 var sr = go.GetComponent<SpriteRenderer>();
                 if (sr != null)
                 {
-                    var color = UnitColors[(c.Id - 1) % UnitColors.Length];
-                    sr.color = c.Alive ? color : new Color(color.r * 0.35f, color.g * 0.35f, color.b * 0.35f, 0.45f);
+                    if (custom)
+                    {
+                        sr.color = c.Alive ? Color.white : new Color(0.35f, 0.35f, 0.35f, 0.55f);
+                    }
+                    else
+                    {
+                        var color = UnitColors[(c.Id - 1) % UnitColors.Length];
+                        sr.color = c.Alive ? color : new Color(color.r * 0.35f, color.g * 0.35f, color.b * 0.35f, 0.45f);
+                    }
+
                     sr.sortingOrder = c.Id == PlayerId ? 3 : 2;
                 }
 
