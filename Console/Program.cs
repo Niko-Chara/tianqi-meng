@@ -85,6 +85,9 @@ namespace Tianqi.ConsoleApp
                 case "rest":
                     RunRest();
                     break;
+                case "ai":
+                    RunAi();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -996,6 +999,75 @@ namespace Tianqi.ConsoleApp
             Check("第 2 轮：慢手的攻击才落下来", fast.Hp < fastHp0);
 
             Console.WriteLine();
+            Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
+        }
+
+        /// <summary>AI：被威胁会举盾挡住来向，偶尔稍息拖时机，够不着就靠近</summary>
+        private static void RunAi()
+        {
+            var state = NewState();
+            var ai = new Combatant(1, CharacterLibrary.Warrior()) { Pos = new GridPos(3, 4), Facing = Facing.Up };
+            var foe = new Combatant(2, CharacterLibrary.Archer()) { Pos = new GridPos(3, 2), Facing = Facing.Down };
+            state.Add(ai);
+            state.Add(foe);
+
+            bool sawBlock = false;
+            bool sawRest = false;
+            bool facingWrong = false;
+            int blockCount = 0;
+            int restCount = 0;
+
+            for (int big = 1; big <= 2; big++)
+            {
+                state.BigRound = big;
+                ai.OnBigRoundStart();
+                foe.OnBigRoundStart();
+
+                for (int sr = 1; sr <= 5; sr++)
+                {
+                    state.SmallRound = sr;
+                    ai.OnSmallRoundStart();
+                    foe.OnSmallRoundStart();
+
+                    var plan = SimpleAi.Plan(state, ai, foe);
+                    foreach (var a in plan)
+                    {
+                        if (a.Card == CardLibrary.Block)
+                        {
+                            blockCount++;
+                            sawBlock = true;
+                            if (a.Facing != Facing.Up) facingWrong = true;
+                        }
+                        else if (a.Card == CardLibrary.Rest)
+                        {
+                            restCount++;
+                            sawRest = true;
+                        }
+                    }
+                }
+            }
+
+            Check("被射程覆盖时会举盾", sawBlock);
+            Check("举盾朝向朝的是敌人那一边", sawBlock && !facingWrong);
+            Check("偶尔会先稍息", sawRest);
+
+            // 够不着的时候：不举盾，朝敌人走
+            var s2 = NewState();
+            var ai2 = new Combatant(1, CharacterLibrary.Warrior()) { Pos = new GridPos(3, 6), Facing = Facing.Up };
+            var foe2 = new Combatant(2, CharacterLibrary.Archer()) { Pos = new GridPos(3, 0), Facing = Facing.Down };
+            s2.Add(ai2);
+            s2.Add(foe2);
+            s2.BigRound = 1;
+            s2.SmallRound = 1;
+            ai2.OnBigRoundStart();
+            ai2.OnSmallRoundStart();
+
+            var plan2 = SimpleAi.Plan(s2, ai2, foe2);
+            Check("够不着时不举盾", plan2.All(a => a.Card != CardLibrary.Block));
+            Check("够不着时会靠近", plan2.Any(a => a.Card != null && a.Card.Kind == CardKind.Move));
+
+            Console.WriteLine();
+            Console.WriteLine($"两轮共 10 个小回合：举盾 {blockCount} 次，稍息 {restCount} 次");
             Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
         }
 

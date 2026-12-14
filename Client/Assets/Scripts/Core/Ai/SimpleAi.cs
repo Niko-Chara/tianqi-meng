@@ -5,7 +5,11 @@ using Tianqi.Core.Grid;
 
 namespace Tianqi.Core.Ai
 {
-    /// <summary>简单对手策略：能打就打，打不到就朝目标走。Unity 和控制台共用</summary>
+    /// <summary>
+    /// 简单对手策略：能打就打，打不到就朝目标走。
+    /// 预判到要挨打会举盾（朝敌人方向），偶尔先稍息把行动推后一轮错开预判。
+    /// Unity 和控制台共用。
+    /// </summary>
     public static class SimpleAi
     {
         public static IList<PlannedAction> Plan(BattleState state, Combatant self, Combatant enemy)
@@ -13,6 +17,23 @@ namespace Tianqi.Core.Ai
             var list = new List<PlannedAction>();
             if (state == null || self == null || !self.Alive) return list;
             if (enemy == null || !enemy.Alive) return list;
+
+            int salt = Salt(state, self);
+
+            // 先看敌人这一轮能不能打到自己，能打到就预判会被打
+            bool threatened = TryFindFiringDirection(state, enemy, self, enemy.Def.BasicAttack, out _);
+
+            Facing guardDir = self.Facing;
+            bool canFaceEnemy = Directions.TryFromOffset(
+                enemy.Pos.X - self.Pos.X, enemy.Pos.Y - self.Pos.Y, out guardDir);
+
+            // 预判会被打就举盾，朝敌人那个方向。不是每次都挡，留一点不确定性
+            if (threatened && canFaceEnemy
+                && self.Hand.Contains(CardLibrary.Block)
+                && salt % 5 != 0)
+            {
+                AddCard(list, self, CardLibrary.Block, guardDir);
+            }
 
             // 手牌里有能打到人的技能就先甩技能
             var skills = new List<CardDef>();
@@ -27,7 +48,7 @@ namespace Tianqi.Core.Ai
                 if (!self.CanPaySpeed(card.SpeedCost)) continue;
                 if (!TryFindFiringDirection(state, self, enemy, profile, out var skillDir)) continue;
 
-                if (AddCard(list, self, card, skillDir)) return list;
+                if (AddCard(list, self, card, skillDir)) break;
             }
 
             var basic = self.Def.BasicAttack;
@@ -36,17 +57,33 @@ namespace Tianqi.Core.Ai
             {
                 AddCard(list, self, CardLibrary.Attack, fireDir);
                 AddCard(list, self, CardLibrary.Attack, fireDir);
-                return list;
             }
-
-            if (TryStepDirection(state, self, enemy, CardLibrary.Move, out var moveDir))
+            else if (TryStepDirection(state, self, enemy, CardLibrary.Move, out var moveDir))
             {
                 AddCard(list, self, CardLibrary.Move, moveDir);
                 AddCard(list, self, CardLibrary.Move, moveDir);
             }
 
+            // 偶尔先稍息，把后面的行动整体推后一轮，用来错开对手的预判。
+            // 只有后面真有牌时才插，否则就等于什么都没做
+            if (list.Count > 0
+                && self.Hand.Contains(CardLibrary.Rest)
+                && salt % 7 == 3)
+            {
+                var rest = new List<PlannedAction>();
+                if (AddCard(rest, self, CardLibrary.Rest, self.Facing) && rest.Count > 0)
+                    list.Insert(0, rest[0]);
+            }
+
             return list;
         }
+
+        /// <summary>
+        /// 用回合数和血量凑一个确定的抖动值。
+        /// 必须是确定的，回放才能复现同一套行为
+        /// </summary>
+        private static int Salt(BattleState state, Combatant self)
+            => state.BigRound * 31 + state.SmallRound * 17 + self.Id * 7 + self.Hp * 3;
 
         /// <summary>
         /// 挑一个靠近敌人的方向。默认不能斜走，所以先补差距大的那个轴，

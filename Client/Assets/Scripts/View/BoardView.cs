@@ -369,6 +369,10 @@ namespace Tianqi.Client
         {
             if (_gameOver) return;
 
+            // AI 用回合数做抖动，这里得把视图的回合数同步给状态
+            _state.BigRound = _bigRound;
+            _state.SmallRound = _smallRound;
+
             foreach (var c in _state.Combatants) c.OnSmallRoundStart();
 
             _playerPlan = new List<PlannedAction>();
