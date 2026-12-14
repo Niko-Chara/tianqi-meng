@@ -10,7 +10,7 @@ namespace Tianqi.Core.Battle
     {
         public readonly List<string> Log = new List<string>();
 
-        /// <summary>弹反产生的额外动作，由外层插到下一轮开头</summary>
+        /// <summary>弹反产生的额外动作，由外层插成单独一轮</summary>
         public readonly List<PlannedAction> ExtraActions = new List<PlannedAction>();
 
         /// <summary>本行动轮无敌的单位，格挡成功当轮生效</summary>
@@ -19,11 +19,28 @@ namespace Tianqi.Core.Battle
 
     /// <summary>
     /// 行动轮结算。
-    /// 目前按「优先级 → 单位 Id」定序逐条结算。
-    /// TODO 真正的同档同时结算要等拼刀接进来，届时攻击桶需要先收集再两两配对
+    /// 攻击档不再逐条打，先收集成桶，两两配对解算（拼刀、精准攻击），再统一落地。
+    /// 其余档位按优先级顺序执行。
     /// </summary>
     public static class ActionRoundResolver
     {
+        /// <summary>桶里的一次攻击，配对阶段和落地阶段都用它</summary>
+        private sealed class AttackInstance
+        {
+            public PlannedAction Action;
+            public Combatant Actor;
+            public AttackProfile Profile;
+            public List<GridPos> Cells;
+            public List<KeyValuePair<Combatant, GridPos>> Hits;
+            public int Damage;
+
+            /// <summary>被拼刀或精准攻击化解</summary>
+            public bool Nullified;
+
+            /// <summary>拼刀判定用，被抵消的原因描述</summary>
+            public string CancelReason;
+        }
+
         public static RoundResult Resolve(BattleState state, IEnumerable<PlannedAction> actions, int actionRound)
         {
             var result = new RoundResult();
@@ -34,6 +51,8 @@ namespace Tianqi.Core.Battle
                 .ThenBy(a => a.Actor.Id)
                 .ToList();
 
+            var bucket = new List<AttackInstance>();
+
             foreach (var action in sorted)
             {
                 if (!action.Actor.Alive) continue;
@@ -41,8 +60,12 @@ namespace Tianqi.Core.Battle
                 switch (action.Priority)
                 {
                     case ActionPriority.TriggeredAttack:
-                        ResolveAttack(state, action, actionRound, true, result);
+                    {
+                        // 暗器触发，单独结算，不参与配对，穿透格挡
+                        var inst = BuildAttack(state, action);
+                        if (inst != null) LandAttack(state, inst, actionRound, true, result);
                         break;
+                    }
                     case ActionPriority.Block:
                         ResolveBlock(action, actionRound, result);
                         break;
@@ -53,13 +76,207 @@ namespace Tianqi.Core.Battle
                         result.Log.Add($"{action.Actor} 放置暗器（机制未实现）");
                         break;
                     case ActionPriority.Attack:
-                        ResolveAttack(state, action, actionRound, false, result);
+                    {
+                        var inst = BuildAttack(state, action);
+                        if (inst != null) bucket.Add(inst);
                         break;
+                    }
                 }
             }
 
+            ResolveBucket(state, bucket, actionRound, result);
             return result;
         }
+
+        // ---------------------------------------------------------------- 配对
+
+        private static void ResolveBucket(BattleState state, List<AttackInstance> bucket, int actionRound, RoundResult result)
+        {
+            PairUp(bucket);
+
+            foreach (var atk in bucket)
+            {
+                if (atk.Nullified)
+                {
+                    result.Log.Add($"{atk.Actor} 的{atk.Profile.Kind}攻击被化解{(string.IsNullOrEmpty(atk.CancelReason) ? "" : "：" + atk.CancelReason)}");
+                    continue;
+                }
+                LandAttack(state, atk, actionRound, false, result);
+            }
+        }
+
+        /// <summary>两两配对判定交互</summary>
+        private static void PairUp(List<AttackInstance> bucket)
+        {
+            for (int i = 0; i < bucket.Count; i++)
+            {
+                for (int j = i + 1; j < bucket.Count; j++)
+                {
+                    var a = bucket[i];
+                    var b = bucket[j];
+                    if (a.Nullified || b.Nullified) continue;
+
+                    bool aMelee = a.Profile.Kind == AttackKind.Melee;
+                    bool bMelee = b.Profile.Kind == AttackKind.Melee;
+                    bool aSmall = a.Profile.Kind == AttackKind.SmallProjectile;
+                    bool bSmall = b.Profile.Kind == AttackKind.SmallProjectile;
+
+                    if (aMelee && bMelee)
+                        Clash(a, b);
+                    else if (aMelee && bSmall)
+                        PreciseAttack(b, a);
+                    else if (bMelee && aSmall)
+                        PreciseAttack(a, b);
+                }
+            }
+        }
+
+        /// <summary>拼刀：双方都是近战且攻击范围重叠</summary>
+        private static void Clash(AttackInstance a, AttackInstance b)
+        {
+            if (!Overlaps(a.Cells, b.Cells)) return;
+
+            if (a.Damage > b.Damage)
+            {
+                b.Nullified = true;
+                b.CancelReason = $"拼刀输给 {a.Actor}，伤害差 {a.Damage - b.Damage}";
+                // 低者在高者范围内才吃差值
+                if (Contains(a.Cells, b.Actor.Pos))
+                {
+                    a.Damage = a.Damage - b.Damage;
+                }
+            }
+            else if (b.Damage > a.Damage)
+            {
+                a.Nullified = true;
+                a.CancelReason = $"拼刀输给 {b.Actor}，伤害差 {b.Damage - a.Damage}";
+                if (Contains(b.Cells, a.Actor.Pos))
+                {
+                    b.Damage = b.Damage - a.Damage;
+                }
+            }
+            else
+            {
+                a.Nullified = true;
+                b.Nullified = true;
+                a.CancelReason = "拼刀平手，双方无事";
+                b.CancelReason = "拼刀平手，双方无事";
+            }
+        }
+
+        /// <summary>精准攻击：近战迎击小型飞行物</summary>
+        private static void PreciseAttack(AttackInstance projectile, AttackInstance melee)
+        {
+            // 飞行物路径要和近战的攻击范围相交，才算迎击
+            if (!Overlaps(projectile.Cells, melee.Cells)) return;
+
+            if (melee.Damage > projectile.Damage)
+            {
+                projectile.Nullified = true;
+                projectile.CancelReason = $"被 {melee.Actor} 精准击落";
+            }
+            else if (melee.Damage == projectile.Damage)
+            {
+                projectile.Nullified = true;
+                melee.Nullified = true;
+                projectile.CancelReason = "精准攻击同伤，无事发生";
+                melee.CancelReason = "精准攻击同伤，无事发生";
+            }
+            else
+            {
+                melee.Nullified = true;
+                melee.CancelReason = $"迎击失败，被 {projectile.Actor} 的飞行物压制";
+            }
+        }
+
+        // ---------------------------------------------------------------- 落地
+
+        private static void LandAttack(BattleState state, AttackInstance atk, int actionRound, bool pierceBlock, RoundResult result)
+        {
+            if (atk.Hits.Count == 0)
+            {
+                result.Log.Add($"{atk.Actor} 攻击落空");
+                return;
+            }
+
+            foreach (var hit in atk.Hits)
+            {
+                var target = hit.Key;
+                var tag = AttackResolver.TagsFromOrigin(atk.Actor.Pos, hit.Value);
+                int dmg = atk.Damage;
+
+                if (result.Immune.Contains(target.Id))
+                {
+                    result.Log.Add($"{target} 本行动轮无敌，{atk.Actor} 的攻击落空");
+                    continue;
+                }
+
+                if (!pierceBlock && target.IsBlocking && Directions.CanBlock(tag, target.BlockFacing))
+                {
+                    if (target.BlockCastRound == actionRound)
+                    {
+                        target.IsBlocking = false;
+                        result.Immune.Add(target.Id);
+                        result.Log.Add($"{target} 格挡成功，完全免伤并向 {atk.Actor} 弹反");
+
+                        if (Directions.TryFromOffset(atk.Actor.Pos.X - target.Pos.X, atk.Actor.Pos.Y - target.Pos.Y, out var back))
+                        {
+                            result.ExtraActions.Add(new PlannedAction
+                            {
+                                Actor = target,
+                                Card = CardLibrary.Counter,
+                                Facing = back,
+                                Priority = ActionPriority.Attack,
+                                IsExtra = true
+                            });
+                        }
+                        continue;
+                    }
+
+                    dmg = dmg / 2;
+                    target.IsBlocking = false;
+                    result.Log.Add($"{target} 格挡生效，伤害减半到 {dmg}");
+                }
+
+                ApplyDamage(target, dmg, result);
+            }
+        }
+
+        // ---------------------------------------------------------------- 构建
+
+        private static AttackInstance BuildAttack(BattleState state, PlannedAction action)
+        {
+            var actor = action.Actor;
+            actor.IsBlocking = false; // 自己一旦行动，格挡结束
+
+            var profile = action.Card.OwnAttack ?? actor.Def.BasicAttack;
+            if (profile == null) return null;
+
+            if (profile.RequiresFacing && action.Card.UsesFacing) actor.Facing = action.Facing;
+
+            var cells = AttackResolver.ResolveShape(actor.Pos, actor.Facing, profile, state.Map);
+            var hits = new List<KeyValuePair<Combatant, GridPos>>();
+
+            foreach (var cell in cells)
+            {
+                var t = state.At(cell);
+                if (t == null || t.Id == actor.Id) continue;
+                hits.Add(new KeyValuePair<Combatant, GridPos>(t, cell));
+                if (profile.Hit == HitPolicy.First) break;
+            }
+
+            return new AttackInstance
+            {
+                Action = action,
+                Actor = actor,
+                Profile = profile,
+                Cells = cells,
+                Hits = hits,
+                Damage = actor.Panel.Attack
+            };
+        }
+
+        // ---------------------------------------------------------------- 其余档位
 
         private static void ResolveBlock(PlannedAction action, int actionRound, RoundResult result)
         {
@@ -75,6 +292,7 @@ namespace Tianqi.Core.Battle
         {
             var c = action.Actor;
             c.IsBlocking = false; // 自己一旦行动，格挡结束
+
             Directions.ToOffset(action.Facing, out int dx, out int dy);
             var dst = c.Pos.Offset(dx, dy);
 
@@ -95,81 +313,6 @@ namespace Tianqi.Core.Battle
             result.Log.Add($"{c} 从 {from} 移动到 {dst}");
         }
 
-        private static void ResolveAttack(BattleState state, PlannedAction action, int actionRound, bool pierceBlock, RoundResult result)
-        {
-            var actor = action.Actor;
-            actor.IsBlocking = false; // 自己一旦行动，格挡结束
-            var profile = action.Card.OwnAttack ?? actor.Def.BasicAttack;
-            if (profile == null)
-            {
-                result.Log.Add($"{actor} 没有攻击数据");
-                return;
-            }
-
-            if (profile.RequiresFacing && action.Card.UsesFacing) actor.Facing = action.Facing;
-
-            var cells = AttackResolver.ResolveShape(actor.Pos, actor.Facing, profile, state.Map);
-            var hits = new List<KeyValuePair<Combatant, GridPos>>();
-
-            foreach (var cell in cells)
-            {
-                var t = state.At(cell);
-                if (t == null || t.Id == actor.Id) continue;
-                hits.Add(new KeyValuePair<Combatant, GridPos>(t, cell));
-                if (profile.Hit == HitPolicy.First) break;
-            }
-
-            if (hits.Count == 0)
-            {
-                result.Log.Add($"{actor} 攻击落空");
-                return;
-            }
-
-            foreach (var hit in hits)
-            {
-                var target = hit.Key;
-                var tag = AttackResolver.TagsFromOrigin(actor.Pos, hit.Value);
-                int dmg = actor.Panel.Attack;
-
-                if (result.Immune.Contains(target.Id))
-                {
-                    result.Log.Add($"{target} 本行动轮无敌，{actor} 的攻击落空");
-                    continue;
-                }
-
-                if (!pierceBlock && target.IsBlocking && Directions.CanBlock(tag, target.BlockFacing))
-                {
-                    if (target.BlockCastRound == actionRound)
-                    {
-                        target.IsBlocking = false;
-                        result.Immune.Add(target.Id);
-                        result.Log.Add($"{target} 格挡成功，完全免伤并向 {actor} 弹反");
-
-                        // 弹反：额外行动轮里 0 速攻击一次，方向指向攻击者
-                        if (Directions.TryFromOffset(actor.Pos.X - target.Pos.X, actor.Pos.Y - target.Pos.Y, out var back))
-                        {
-                            result.ExtraActions.Add(new PlannedAction
-                            {
-                                Actor = target,
-                                Card = CardLibrary.Counter,
-                                Facing = back,
-                                Priority = ActionPriority.Attack,
-                                IsExtra = true
-                            });
-                        }
-                        continue;
-                    }
-
-                    // 后续轮次：只对格挡方向减半
-                    dmg = dmg / 2;
-                    target.IsBlocking = false;
-                    result.Log.Add($"{target} 格挡生效，伤害减半到 {dmg}");
-                }
-
-                ApplyDamage(target, dmg, result);
-            }
-        }
-
         private static void ApplyDamage(Combatant target, int dmg, RoundResult result)
         {
             if (dmg <= 0) return;
@@ -185,6 +328,24 @@ namespace Tianqi.Core.Battle
             {
                 result.Log.Add($"{target} 受到 {dmg} 点伤害，剩余 {target.Hp}");
             }
+        }
+
+        // ---------------------------------------------------------------- 工具
+
+        private static bool Overlaps(List<GridPos> a, List<GridPos> b)
+        {
+            for (int i = 0; i < a.Count; i++)
+                if (b.Contains(a[i])) return true;
+            return false;
+        }
+
+        private static bool Contains(List<GridPos> cells, GridPos pos) => cells.Contains(pos);
+
+        private static bool HitsActor(AttackInstance atk, Combatant actor)
+        {
+            for (int i = 0; i < atk.Hits.Count; i++)
+                if (atk.Hits[i].Key.Id == actor.Id) return true;
+            return false;
         }
     }
 }

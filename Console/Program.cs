@@ -9,49 +9,81 @@ namespace Tianqi.ConsoleApp
 {
     internal static class Program
     {
-        private static void Main()
+        private static void Main(string[] args)
         {
             Console.OutputEncoding = Encoding.UTF8;
 
-            var map = GridMap.CreateDefault();
-            var state = new BattleState(map);
-
-            var meleeDef = new CharacterDef
+            string scene = args.Length > 0 ? args[0] : "duel";
+            switch (scene)
             {
-                Id = "swordsman",
-                Name = "剑士",
-                BaseStats = new Stats(4, 3, 3, 0),
-                BasicAttack = AttackProfile.Melee()
-            };
-
-            var archerDef = new CharacterDef
-            {
-                Id = "archer",
-                Name = "弓手",
-                BaseStats = new Stats(2, 3, 4, 0),
-                BasicAttack = AttackProfile.Line(3)
-            };
-
-            var melee = new Combatant(1, meleeDef) { Pos = new GridPos(3, 4), Facing = Facing.Up };
-            var archer = new Combatant(2, archerDef) { Pos = new GridPos(3, 1), Facing = Facing.Down };
-
-            state.Add(melee);
-            state.Add(archer);
-
-            Console.WriteLine($"剑士  {melee.Panel}  HP {melee.Hp}  @ {melee.Pos}");
-            Console.WriteLine($"弓手  {archer.Panel}  HP {archer.Hp}  @ {archer.Pos}");
-            Console.WriteLine();
-
-            var runner = new BattleRunner(state, Console.WriteLine);
-            runner.RunBigRound(Plan);
-
-            Console.WriteLine();
-            Console.WriteLine($"对局结束: {state.IsOver}");
-            Console.WriteLine($"剑士 HP {melee.Hp} @ {melee.Pos}");
-            Console.WriteLine($"弓手 HP {archer.Hp} @ {archer.Pos}");
+                case "clash":
+                    RunClash();
+                    break;
+                case "precise":
+                    RunPrecise();
+                    break;
+                default:
+                    RunDuel();
+                    break;
+            }
         }
 
-        private static IList<PlannedAction> Plan(Combatant c, int smallRound)
+        // ------------------------------------------------------------ 场景
+
+        /// <summary>剑士对弓手，常规对局</summary>
+        private static void RunDuel()
+        {
+            var state = NewState();
+
+            var meleeDef = Define("swordsman", "剑士", 4, 3, AttackProfile.Melee());
+            var archerDef = Define("archer", "弓手", 2, 4, AttackProfile.Line(3));
+
+            var melee = Spawn(state, 1, meleeDef, 3, 4, Facing.Up);
+            var archer = Spawn(state, 2, archerDef, 3, 1, Facing.Down);
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound(PlanDuel);
+
+            Summary(state, melee, archer);
+        }
+
+        /// <summary>两个大范围近战互砍，验证拼刀</summary>
+        private static void RunClash()
+        {
+            var state = NewState();
+
+            var aDef = Define("a", "甲(攻10)", 4, 3, AttackProfile.AroundMe(1));
+            var bDef = Define("b", "乙(攻12)", 6, 3, AttackProfile.AroundMe(1));
+
+            var a = Spawn(state, 1, aDef, 3, 3, Facing.Up);
+            var b = Spawn(state, 2, bDef, 3, 4, Facing.Up);
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) => PlanAttackOnly(c), 1);
+
+            Summary(state, a, b);
+        }
+
+        /// <summary>近战迎击飞行物，验证精准攻击</summary>
+        private static void RunPrecise()
+        {
+            var state = NewState();
+
+            var meleeDef = Define("melee", "剑士(攻10)", 4, 3, AttackProfile.Melee());
+            var archerDef = Define("archer", "弓手(攻8)", 2, 4, AttackProfile.Line(3));
+
+            var melee = Spawn(state, 1, meleeDef, 3, 4, Facing.Up);
+            var archer = Spawn(state, 2, archerDef, 3, 1, Facing.Down);
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) => PlanAttackOnly(c), 1);
+
+            Summary(state, melee, archer);
+        }
+
+        // ------------------------------------------------------------ 脚本
+
+        private static IList<PlannedAction> PlanDuel(Combatant c, int smallRound)
         {
             var list = new List<PlannedAction>();
 
@@ -68,6 +100,49 @@ namespace Tianqi.ConsoleApp
             }
 
             return list;
+        }
+
+        private static IList<PlannedAction> PlanAttackOnly(Combatant c)
+        {
+            var list = new List<PlannedAction>();
+            var facing = c.Id == 1 ? Facing.Up : Facing.Down;
+            Add(list, c, CardLibrary.Attack, facing);
+            Add(list, c, CardLibrary.Attack, facing);
+            return list;
+        }
+
+        // ------------------------------------------------------------ 工具
+
+        private static BattleState NewState() => new BattleState(GridMap.CreateDefault());
+
+        private static CharacterDef Define(string id, string name, int strength, int agility, AttackProfile attack)
+            => new CharacterDef
+            {
+                Id = id,
+                Name = name,
+                BaseStats = new Stats(strength, 3, agility, 0),
+                BasicAttack = attack
+            };
+
+        private static Combatant Spawn(BattleState state, int id, CharacterDef def, int x, int y, Facing facing)
+        {
+            var c = new Combatant(id, def) { Pos = new GridPos(x, y), Facing = facing };
+            state.Add(c);
+            return c;
+        }
+
+        private static void Banner(BattleState state)
+        {
+            foreach (var c in state.Combatants)
+                Console.WriteLine($"{c}  {c.Panel}  HP {c.Hp}  @ {c.Pos}  朝向 {c.Facing}");
+            Console.WriteLine();
+        }
+
+        private static void Summary(BattleState state, params Combatant[] units)
+        {
+            Console.WriteLine();
+            Console.WriteLine($"对局结束: {state.IsOver}");
+            foreach (var u in units) Console.WriteLine($"{u} HP {u.Hp} @ {u.Pos}");
         }
 
         private static void Add(List<PlannedAction> list, Combatant c, CardDef card, Facing facing)
