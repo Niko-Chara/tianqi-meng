@@ -133,6 +133,7 @@ namespace Tianqi.Core.Battle
                     continue;
                 }
                 LandAttack(state, atk, actionRound, false, result);
+                if (atk.Actor.ChargeAttack) TryCharge(state, atk, result);
             }
 
             // 相撞引爆的爆炸在配对之后落地
@@ -349,7 +350,7 @@ namespace Tianqi.Core.Battle
                 IsProjectile = isProjectile,
                 Origin = origin,
                 Hits = hits,
-                Damage = action.LockedDamage >= 0 ? action.LockedDamage : actor.EffectiveAttack
+                Damage = (action.LockedDamage >= 0 ? action.LockedDamage : actor.EffectiveAttack) + action.Card.DamageBonus
             };
         }
 
@@ -387,6 +388,18 @@ namespace Tianqi.Core.Battle
             var c = action.Actor;
             c.IsBlocking = false; // 自己一旦行动，格挡结束
 
+            // 增益类技能：不产生位移，只挂状态或标记
+            if (action.Card.Kind == CardKind.Skill
+                && action.Card.OwnAttack == null
+                && action.Card.Placable == null)
+            {
+                if (action.Card.SelfStatus != null) c.AddStatus(action.Card.SelfStatus);
+                if (action.Card.ChargesOnAttack) c.ChargeAttack = true;
+                c.Facing = action.Facing;
+                result.Log.Add($"{c} 使用{action.Card.Name}");
+                return;
+            }
+
             // 稍息和增益类消耗牌归在移动档，但不产生位移
             if (action.Card.Kind == CardKind.Rest || action.Card.Kind == CardKind.Consumable)
             {
@@ -395,23 +408,53 @@ namespace Tianqi.Core.Battle
             }
 
             Directions.ToOffset(action.Facing, out int dx, out int dy);
-            var dst = c.Pos.Offset(dx, dy);
 
-            if (!state.Map.IsWalkable(dst))
-            {
-                result.Log.Add($"{c} 想移动到 {dst}，出界或有地形阻挡");
-                return;
-            }
-            if (state.At(dst) != null)
-            {
-                result.Log.Add($"{c} 想移动到 {dst}，被占住");
-                return;
-            }
-
+            int steps = c.Def.MoveDistance > 0 ? c.Def.MoveDistance : 1;
             var from = c.Pos;
-            c.Pos = dst;
+            bool moved = false;
+
+            for (int i = 0; i < steps; i++)
+            {
+                var dst = c.Pos.Offset(dx, dy);
+                if (!state.Map.IsWalkable(dst)) break;
+                if (state.At(dst) != null) break;
+
+                c.Pos = dst;
+                moved = true;
+            }
+
             c.Facing = action.Facing;
-            result.Log.Add($"{c} 从 {from} 移动到 {dst}");
+
+            if (moved) result.Log.Add($"{c} 从 {from} 移动到 {c.Pos}");
+            else result.Log.Add($"{c} 想往 {action.Facing} 移动，没有空间");
+        }
+
+        /// <summary>冲锋：攻击后移动到本次攻击覆盖的、离自己最远的一格</summary>
+        private static void TryCharge(BattleState state, AttackInstance atk, RoundResult result)
+        {
+            var actor = atk.Actor;
+            if (atk.Cells == null || atk.Cells.Count == 0) return;
+
+            GridPos farthest = actor.Pos;
+            int bestD = -1;
+
+            for (int i = 0; i < atk.Cells.Count; i++)
+            {
+                int d = actor.Pos.ChebyshevDistance(atk.Cells[i]);
+                if (d > bestD)
+                {
+                    bestD = d;
+                    farthest = atk.Cells[i];
+                }
+            }
+
+            if (farthest == actor.Pos) return;
+            if (!state.Map.IsWalkable(farthest)) return;
+            if (state.At(farthest) != null) return;
+
+            var from = actor.Pos;
+            actor.Pos = farthest;
+            result.Log.Add($"{actor} 冲锋到 {farthest}");
         }
 
         private static void ResolvePlace(BattleState state, PlannedAction action, int actionRound, RoundResult result)
@@ -479,6 +522,19 @@ namespace Tianqi.Core.Battle
             // 受伤百分比修正，100 为正常
             int pct = target.DamageTakenPercent;
             if (pct != 100) dmg = dmg * pct / 100;
+
+            // 假血先扛
+            if (target.Shield > 0)
+            {
+                int absorbed = dmg < target.Shield ? dmg : target.Shield;
+                target.Shield -= absorbed;
+                dmg -= absorbed;
+
+                if (absorbed > 0)
+                    result.Log.Add($"{target} 的护盾吸收 {absorbed} 点，剩余护盾 {target.Shield}");
+
+                if (dmg <= 0) return;
+            }
 
             target.Hp -= dmg;
             if (target.Hp <= 0)

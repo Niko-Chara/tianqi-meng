@@ -60,6 +60,12 @@ namespace Tianqi.Core.Battle
         /// <summary>本大回合还剩几张消耗牌可用</summary>
         public int ConsumableLeft = 3;
 
+        /// <summary>假血，先于生命扣</summary>
+        public int Shield;
+
+        /// <summary>本小回合攻击后是否冲到攻击范围最远格</summary>
+        public bool ChargeAttack;
+
         /// <summary>身上挂着的状态</summary>
         public readonly List<StatusInstance> Statuses = new List<StatusInstance>();
 
@@ -132,6 +138,7 @@ namespace Tianqi.Core.Battle
             UsedSlots = SlotMask.None;
             IsBlocking = false;
             BlockCastRound = -1;
+            ChargeAttack = false;
             TickStatuses();
             RefillHand();
         }

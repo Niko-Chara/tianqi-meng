@@ -50,6 +50,15 @@ namespace Tianqi.Core.Cards
         /// <summary>技能牌可自带攻击数据，null 表示走角色那套</summary>
         public AttackProfile OwnAttack;
 
+        /// <summary>这张牌造成的额外伤害，加在攻击力之上</summary>
+        public int DamageBonus;
+
+        /// <summary>打出时给自己挂的状态，用于增益类技能</summary>
+        public StatusDef SelfStatus;
+
+        /// <summary>打出后本小回合的攻击会冲到最远格</summary>
+        public bool ChargesOnAttack;
+
         /// <summary>放置类牌挂的放置物定义</summary>
         public PlacableDef Placable;
 

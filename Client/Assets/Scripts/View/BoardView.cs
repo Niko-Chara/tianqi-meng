@@ -119,51 +119,26 @@ namespace Tianqi.Client
         {
             _state = new BattleState(new GridMap(Size, Size));
 
-            var swordsman = MakeChar("swordsman", "剑士", 4, 3, AttackProfile.Melee());
-            var archer = MakeChar("archer", "弓手", 2, 4, AttackProfile.Line(3));
-            var brawler = MakeChar("brawler", "剑士B", 4, 3, AttackProfile.Melee());
-            var archer2 = MakeChar("archer2", "弓手B", 2, 4, AttackProfile.Line(3));
+            var warrior = CharacterLibrary.Warrior();
+            var archer = CharacterLibrary.Archer();
 
-            _player = Spawn(1, swordsman, 1, 1, Facing.DownRight);
-            _player.Skills.Add(MakePierce());
+            _player = Spawn(1, warrior, 1, 5, Facing.UpRight);
+            _player.Skills.Add(warrior.SkillPool[0]); // 重斩
+            _player.Skills.Add(warrior.SkillPool[2]); // 突进
             _state.Add(_player);
 
-            var foe2 = Spawn(2, archer, 5, 1, Facing.DownLeft);
-            foe2.Skills.Add(MakePierce());
+            var foeArcher = CharacterLibrary.Archer();
+            var foe1 = Spawn(2, foeArcher, 5, 1, Facing.DownLeft);
+            foe1.Skills.Add(foeArcher.SkillPool[0]);
+            _state.Add(foe1);
+
+            var foeWarrior = CharacterLibrary.Warrior();
+            var foe2 = Spawn(3, foeWarrior, 1, 1, Facing.DownRight);
+            foe2.Skills.Add(foeWarrior.SkillPool[1]);
             _state.Add(foe2);
 
-            _state.Add(Spawn(3, brawler, 1, 5, Facing.UpRight));
-            _state.Add(Spawn(4, archer2, 5, 5, Facing.UpLeft));
+            _state.Add(Spawn(4, CharacterLibrary.Archer(), 5, 5, Facing.UpLeft));
         }
-
-        /// <summary>示例技能：三格直线，CD 两小回合</summary>
-        private static CardDef MakePierce()
-            => new CardDef
-            {
-                Id = "pierce",
-                Name = "穿刺",
-                Kind = CardKind.Skill,
-                SpeedCost = 2,
-                SlotPatterns = new[] { SlotMask.S2, SlotMask.S4 },
-                UsesFacing = true,
-                Cooldown = 2,
-                OwnAttack = new AttackProfile
-                {
-                    Kind = AttackKind.Melee,
-                    Shape = ShapeKind.Forward,
-                    Distance = 3,
-                    Hit = HitPolicy.First
-                }
-            };
-
-        private static CharacterDef MakeChar(string id, string name, int strength, int agility, AttackProfile attack)
-            => new CharacterDef
-            {
-                Id = id,
-                Name = name,
-                BaseStats = new Stats(strength, 3, agility, 0),
-                BasicAttack = attack
-            };
 
         private static Combatant Spawn(int id, CharacterDef def, int x, int y, Facing facing)
             => new Combatant(id, def) { Pos = new GridPos(x, y), Facing = facing };
@@ -624,6 +599,14 @@ namespace Tianqi.Client
                     ? Color.Lerp(new Color(0.9f, 0.35f, 0.3f), new Color(0.4f, 0.85f, 0.5f), ratio)
                     : new Color(0.35f, 0.35f, 0.35f);
                 GUI.DrawTexture(new Rect(x + 1, y + 1, 50f * ratio, 5), Texture2D.whiteTexture);
+
+                // 护盾另画一条，压在血条上面
+                if (c.Shield > 0)
+                {
+                    float shieldRatio = Mathf.Clamp01(c.Shield / 20f);
+                    GUI.color = new Color(0.35f, 0.68f, 1f);
+                    GUI.DrawTexture(new Rect(x, y - 6f, 52f * shieldRatio, 4), Texture2D.whiteTexture);
+                }
 
                 GUI.color = Color.white;
                 GUI.Label(new Rect(x - 12f, y + 8f, 76f, 16f), $"{c.Def.Name} {c.Hp}", _unitStyle);

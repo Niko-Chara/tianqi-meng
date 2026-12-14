@@ -70,6 +70,12 @@ namespace Tianqi.ConsoleApp
                 case "full":
                     RunFull();
                     break;
+                case "fighters":
+                    RunFighters();
+                    break;
+                case "shield":
+                    RunShield();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -670,6 +676,73 @@ namespace Tianqi.ConsoleApp
             }, 2);
 
             Summary(state, hero, foe);
+        }
+
+        /// <summary>战士对射手：验证两格移动、两格攻击、突进与重斩</summary>
+        private static void RunFighters()
+        {
+            var state = NewState();
+
+            var warriorDef = CharacterLibrary.Warrior();
+            var archerDef = CharacterLibrary.Archer();
+
+            var warrior = Spawn(state, 1, warriorDef, 3, 5, Facing.Up);
+            warrior.Skills.Add(warriorDef.SkillPool[0]); // 重斩
+            warrior.Skills.Add(warriorDef.SkillPool[2]); // 突进
+
+            var archer = Spawn(state, 2, archerDef, 3, 3, Facing.Down);
+            archer.Skills.Add(archerDef.SkillPool[0]); // 穿云箭
+
+            Console.WriteLine($"战士 移动 {warriorDef.MoveDistance} 格，攻击范围 2 格");
+            Console.WriteLine($"射手 移动 {archerDef.MoveDistance} 格，攻击范围 3 格");
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) =>
+            {
+                if (c.Id == 2) return SimpleAi.Plan(state, c, warrior);
+
+                var list = new List<PlannedAction>();
+
+                // 突进先挂上，本小回合攻击会冲到最远格
+                var charge = c.Skills.Count > 1 ? c.Skills[1] : null;
+                if (charge != null && c.Hand.Contains(charge)) Add(list, c, charge, c.Facing);
+
+                // 有重斩就用重斩，敌人不在最远格时能验证冲锋
+                var cleave = c.Skills.Count > 0 ? c.Skills[0] : null;
+                if (cleave != null && c.Hand.Contains(cleave)) Add(list, c, cleave, Facing.Up);
+                else Add(list, c, CardLibrary.Attack, Facing.Up);
+
+                return list;
+            }, 2);
+
+            Summary(state, warrior, archer);
+        }
+
+        /// <summary>假血：护盾先扛，扛完才扣生命</summary>
+        private static void RunShield()
+        {
+            var state = NewState();
+
+            var attackerDef = Define("atk", "攻击者(攻10)", 4, 3, AttackProfile.Melee());
+            var shieldedDef = Define("def", "盾兵", 2, 3, AttackProfile.Melee());
+
+            var attacker = Spawn(state, 1, attackerDef, 3, 4, Facing.Up);
+            var shielded = Spawn(state, 2, shieldedDef, 3, 3, Facing.Down);
+            shielded.Shield = 6;
+
+            Console.WriteLine($"盾兵带护盾 {shielded.Shield}，生命 {shielded.Hp}");
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) =>
+            {
+                var list = new List<PlannedAction>();
+                if (c.Id != 1) return list;
+                Add(list, c, CardLibrary.Attack, Facing.Up);
+                Add(list, c, CardLibrary.Attack, Facing.Up);
+                return list;
+            }, 1);
+
+            Console.WriteLine($"结束后护盾 {shielded.Shield}，生命 {shielded.Hp}");
         }
 
         private static Combatant NearestEnemy(BattleState state, Combatant self)
