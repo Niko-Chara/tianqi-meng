@@ -22,6 +22,12 @@ namespace Tianqi.ConsoleApp
                 case "precise":
                     RunPrecise();
                     break;
+                case "collide":
+                    RunCollide();
+                    break;
+                case "cross":
+                    RunCross();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -79,6 +85,47 @@ namespace Tianqi.ConsoleApp
             new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) => PlanAttackOnly(c), 1);
 
             Summary(state, melee, archer);
+        }
+
+        /// <summary>两个射手对射，验证相向相撞</summary>
+        private static void RunCollide()
+        {
+            var state = NewState();
+            var aDef = Define("a", "射手甲(攻8)", 2, 4, AttackProfile.Line(4));
+            var bDef = Define("b", "射手乙(攻8)", 2, 4, AttackProfile.Line(4));
+
+            var a = Spawn(state, 1, aDef, 0, 3, Facing.Right);
+            var b = Spawn(state, 2, bDef, 6, 3, Facing.Left);
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) => PlanBoth(c, Facing.Right, Facing.Left), 1);
+
+            Summary(state, a, b);
+        }
+
+        /// <summary>路径垂直交叉，验证同格相撞</summary>
+        private static void RunCross()
+        {
+            var state = NewState();
+            var aDef = Define("a", "射手甲(攻8)", 2, 4, AttackProfile.Line(4));
+            var bDef = Define("b", "射手乙(攻8)", 2, 4, AttackProfile.Line(4));
+
+            var a = Spawn(state, 1, aDef, 0, 2, Facing.Right);
+            var b = Spawn(state, 2, bDef, 2, 0, Facing.Down);
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) => PlanBoth(c, Facing.Right, Facing.Down), 1);
+
+            Summary(state, a, b);
+        }
+
+        private static IList<PlannedAction> PlanBoth(Combatant c, Facing first, Facing second)
+        {
+            var list = new List<PlannedAction>();
+            var facing = c.Id == 1 ? first : second;
+            Add(list, c, CardLibrary.Attack, facing);
+            Add(list, c, CardLibrary.Attack, facing);
+            return list;
         }
 
         // ------------------------------------------------------------ 脚本

@@ -34,6 +34,14 @@ namespace Tianqi.Core.Battle
             public List<KeyValuePair<Combatant, GridPos>> Hits;
             public int Damage;
 
+            /// <summary>弹道格序列，飞行物类才有</summary>
+            public List<GridPos> Path;
+
+            /// <summary>发射朝向，相撞判定用</summary>
+            public Facing FacingDir;
+
+            public bool IsProjectile;
+
             /// <summary>被拼刀或精准攻击化解</summary>
             public bool Nullified;
 
@@ -127,6 +135,8 @@ namespace Tianqi.Core.Battle
                         PreciseAttack(b, a);
                     else if (bMelee && aSmall)
                         PreciseAttack(a, b);
+                    else if (a.IsProjectile && b.IsProjectile)
+                        ProjectileCollide(a, b);
                 }
             }
         }
@@ -254,9 +264,22 @@ namespace Tianqi.Core.Battle
 
             if (profile.RequiresFacing && action.Card.UsesFacing) actor.Facing = action.Facing;
 
-            var cells = AttackResolver.ResolveShape(actor.Pos, actor.Facing, profile, state.Map);
-            var hits = new List<KeyValuePair<Combatant, GridPos>>();
+            bool isProjectile = IsProjectileKind(profile.Kind);
+            List<GridPos> path = null;
+            List<GridPos> cells;
 
+            if (isProjectile && profile.Shape == ShapeKind.Forward)
+            {
+                // 飞行物逐格推进，撞人即停，撞障碍即消
+                path = BuildPath(state, actor.Pos, actor.Facing, profile.Distance);
+                cells = path;
+            }
+            else
+            {
+                cells = AttackResolver.ResolveShape(actor.Pos, actor.Facing, profile, state.Map);
+            }
+
+            var hits = new List<KeyValuePair<Combatant, GridPos>>();
             foreach (var cell in cells)
             {
                 var t = state.At(cell);
@@ -271,9 +294,29 @@ namespace Tianqi.Core.Battle
                 Actor = actor,
                 Profile = profile,
                 Cells = cells,
+                Path = path,
+                FacingDir = actor.Facing,
+                IsProjectile = isProjectile,
                 Hits = hits,
                 Damage = actor.Panel.Attack
             };
+        }
+
+        /// <summary>沿朝向逐格推进，出界、撞障碍、撞人都停</summary>
+        private static List<GridPos> BuildPath(BattleState state, GridPos origin, Facing facing, int distance)
+        {
+            var path = new List<GridPos>();
+            Directions.ToOffset(facing, out int dx, out int dy);
+
+            for (int i = 1; i <= distance; i++)
+            {
+                var pos = origin.Offset(dx * i, dy * i);
+                if (!state.Map.IsWalkable(pos)) break;
+                path.Add(pos);
+                if (state.At(pos) != null) break;
+            }
+
+            return path;
         }
 
         // ---------------------------------------------------------------- 其余档位
@@ -341,10 +384,48 @@ namespace Tianqi.Core.Battle
 
         private static bool Contains(List<GridPos> cells, GridPos pos) => cells.Contains(pos);
 
-        private static bool HitsActor(AttackInstance atk, Combatant actor)
+        private static bool IsProjectileKind(AttackKind kind)
+            => kind == AttackKind.SmallProjectile
+            || kind == AttackKind.LargeProjectile
+            || kind == AttackKind.Thrown;
+
+        /// <summary>两个飞行物在空中相撞：同格直接撞，相邻且相向在中间撞</summary>
+        private static void ProjectileCollide(AttackInstance a, AttackInstance b)
         {
-            for (int i = 0; i < atk.Hits.Count; i++)
-                if (atk.Hits[i].Key.Id == actor.Id) return true;
+            if (a.Path == null || b.Path == null) return;
+            if (!TryCollide(a, b)) return;
+
+            a.Nullified = true;
+            b.Nullified = true;
+            a.CancelReason = $"与 {b.Actor} 的飞行物在空中相撞";
+            b.CancelReason = $"与 {a.Actor} 的飞行物在空中相撞";
+        }
+
+        private static bool TryCollide(AttackInstance a, AttackInstance b)
+        {
+            // 同一格：垂直交叉、任意情况，只要路径共用一格就撞
+            for (int i = 0; i < a.Path.Count; i++)
+            {
+                for (int j = 0; j < b.Path.Count; j++)
+                {
+                    if (a.Path[i] == b.Path[j]) return true;
+                }
+            }
+
+            // 相邻格且相向：在中间相撞
+            Directions.ToOffset(a.FacingDir, out int adx, out int ady);
+            Directions.ToOffset(b.FacingDir, out int bdx, out int bdy);
+            if (adx == -bdx && ady == -bdy)
+            {
+                for (int i = 0; i < a.Path.Count; i++)
+                {
+                    for (int j = 0; j < b.Path.Count; j++)
+                    {
+                        if (a.Path[i].ChebyshevDistance(b.Path[j]) == 1) return true;
+                    }
+                }
+            }
+
             return false;
         }
     }
