@@ -88,6 +88,9 @@ namespace Tianqi.ConsoleApp
                 case "ai":
                     RunAi();
                     break;
+                case "emotion":
+                    RunEmotion();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -1070,6 +1073,139 @@ namespace Tianqi.ConsoleApp
             Console.WriteLine($"两轮共 10 个小回合：举盾 {blockCount} 次，稍息 {restCount} 次");
             Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
         }
+
+        /// <summary>情感：涨分、升级、按正负比例抽专属牌、门槛过滤，以及结算里的加减</summary>
+        private static void RunEmotion()
+        {
+            var pool = new[]
+            {
+                MoodCard("p1", "热血", EmotionTag.Positive, 0),
+                MoodCard("p2", "执念", EmotionTag.Positive, 4),
+                MoodCard("p3", "狂热", EmotionTag.Positive, 10),
+                MoodCard("n1", "胆怯", EmotionTag.Negative, 0),
+                MoodCard("n2", "怨毒", EmotionTag.Negative, 4),
+                MoodCard("n3", "疯狂", EmotionTag.Negative, 10)
+            };
+
+            // 门槛：3 / 7 / 12 / 18 / 25
+            var state = NewState();
+            var def = Define("mood", "情绪兵", 4, 3, AttackProfile.Melee());
+            def.EmotionPool = pool;
+            var c = Spawn(state, 1, def, 3, 3, Facing.Up);
+
+            Check("0 级起步", c.EmotionLevel == 0 && c.EmotionTotal == 0);
+            Check("到 3 点升 1 级", c.GainEmotion(3, 0) == 1 && c.EmotionLevel == 1);
+            Check("到 7 点升 2 级", c.GainEmotion(4, 0) == 1 && c.EmotionLevel == 2);
+            Check("到 12 点升 3 级", c.GainEmotion(5, 0) == 1 && c.EmotionLevel == 3);
+            Check("到 18 点升 4 级", c.GainEmotion(6, 0) == 1 && c.EmotionLevel == 4);
+            Check("到 25 点升 5 级", c.GainEmotion(7, 0) == 1 && c.EmotionLevel == 5);
+            Check("五级封顶", c.GainEmotion(30, 0) == 0 && c.EmotionLevel == 5);
+            Check("升了 5 级就攒 5 张待领", c.PendingEmotionCards == 5);
+
+            // 抽牌：正面够多就只出正面，门槛不够的不出现
+            var s2 = NewState();
+            var def2 = Define("mood2", "情绪兵二", 4, 3, AttackProfile.Melee()) ;
+            def2.EmotionPool = pool;
+            var d2 = Spawn(s2, 2, def2, 3, 3, Facing.Up);
+            d2.GainEmotion(7, 0);
+
+            var offer = EmotionDeck.BuildOffer(d2);
+            Check("正面 7 点时只出正面牌", offer.All(x => x.Emotion == EmotionTag.Positive));
+            Check("门槛 10 的牌还没解锁", offer.All(x => x.Id != "p3"));
+            Check("够门槛的两张都出来了", offer.Count == 2);
+            Check("门槛高的排前面", offer[0].Id == "p2");
+
+            // 纯负面
+            var s3 = NewState();
+            var def3 = Define("mood3", "情绪兵三", 4, 3, AttackProfile.Melee());
+            def3.EmotionPool = pool;
+            var d3 = Spawn(s3, 3, def3, 3, 3, Facing.Up);
+            d3.GainEmotion(0, 5);
+
+            var offer3 = EmotionDeck.BuildOffer(d3);
+            Check("负面 5 点时只出负面牌", offer3.Count > 0 && offer3.All(x => x.Emotion == EmotionTag.Negative));
+
+            // 混合比例
+            var s4 = NewState();
+            var def4 = Define("mood4", "情绪兵四", 4, 3, AttackProfile.Melee());
+            def4.EmotionPool = pool;
+            var d4 = Spawn(s4, 4, def4, 3, 3, Facing.Up);
+            d4.GainEmotion(7, 5);
+
+            var offer4 = EmotionDeck.BuildOffer(d4);
+            int posCount = offer4.Count(x => x.Emotion == EmotionTag.Positive);
+            int negCount = offer4.Count(x => x.Emotion == EmotionTag.Negative);
+            Check("正 7 负 5：三张里正面占两张", posCount == 2 && negCount == 1);
+
+            // 门槛到了就解锁
+            var s5 = NewState();
+            var def5 = Define("mood5", "情绪兵五", 4, 3, AttackProfile.Melee());
+            def5.EmotionPool = pool;
+            var d5 = Spawn(s5, 5, def5, 3, 3, Facing.Up);
+            d5.GainEmotion(10, 0);
+
+            var offer5 = EmotionDeck.BuildOffer(d5);
+            Check("正面 10 点后最高门槛的牌解锁", offer5.Exists(x => x.Id == "p3"));
+
+            // 结算里真的会加减
+            var s6 = NewState();
+            var hitter = Spawn(s6, 1, Define("hit", "攻击方", 4, 3, AttackProfile.Melee()), 3, 3, Facing.Up);
+            var victim = Spawn(s6, 2, Define("vic", "挨打方", 2, 3, AttackProfile.Melee()), 3, 2, Facing.Down);
+            hitter.OnBigRoundStart();
+            victim.OnBigRoundStart();
+            hitter.OnSmallRoundStart();
+            victim.OnSmallRoundStart();
+
+            var p6 = new List<PlannedAction>();
+            Add(p6, hitter, CardLibrary.Attack, Facing.Up);
+            ActionRoundResolver.Resolve(s6, p6, 1);
+
+            Check("打中人：攻击方涨正面", hitter.PositiveEmotion == 1);
+            Check("被打中：挨打方涨负面", victim.NegativeEmotion == 1);
+
+            // 落空
+            var s7 = NewState();
+            var misser = Spawn(s7, 1, Define("miss", "空挥者", 4, 3, AttackProfile.Melee()), 3, 3, Facing.Up);
+            Spawn(s7, 2, Define("far", "远处的人", 2, 3, AttackProfile.Melee()), 1, 1, Facing.Down);
+            misser.OnBigRoundStart();
+            misser.OnSmallRoundStart();
+
+            var p7 = new List<PlannedAction>();
+            Add(p7, misser, CardLibrary.Attack, Facing.Right);
+            ActionRoundResolver.Resolve(s7, p7, 1);
+            Check("打空：攻击方涨负面", misser.NegativeEmotion == 1 && misser.PositiveEmotion == 0);
+
+            // 格挡成功
+            var s8 = NewState();
+            var guarder = Spawn(s8, 1, Define("guard", "格挡者", 2, 3, AttackProfile.Melee()), 3, 2, Facing.Up);
+            var striker = Spawn(s8, 2, Define("strike", "进攻者", 4, 3, AttackProfile.Melee()), 3, 1, Facing.Down);
+            guarder.OnBigRoundStart();
+            striker.OnBigRoundStart();
+            guarder.OnSmallRoundStart();
+            striker.OnSmallRoundStart();
+
+            var p8 = new List<PlannedAction>();
+            Add(p8, guarder, CardLibrary.Block, Facing.Up);
+            Add(p8, striker, CardLibrary.Attack, Facing.Down);
+            ActionRoundResolver.Resolve(s8, p8, 1);
+
+            Check("格挡成功：挡的人涨正面", guarder.PositiveEmotion == 1);
+            Check("被挡：攻击的人涨负面", striker.NegativeEmotion == 1);
+
+            Console.WriteLine();
+            Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
+        }
+
+        private static CardDef MoodCard(string id, string name, EmotionTag tag, int min)
+            => new CardDef
+            {
+                Id = id,
+                Name = name,
+                Kind = CardKind.Skill,
+                SpeedCost = 1,
+                Emotion = tag,
+                MinEmotion = min
+            };
 
         private static Combatant NearestEnemy(BattleState state, Combatant self)
         {

@@ -68,6 +68,15 @@ namespace Tianqi.Core.Cards
         /// <summary>放置类牌挂的放置物定义</summary>
         public PlacableDef Placable;
 
+        /// <summary>属于哪一侧的情感牌。Neutral 表示不进情感池</summary>
+        public EmotionTag Emotion = EmotionTag.Neutral;
+
+        /// <summary>
+        /// 拿到这张牌的门槛：对应那一侧的情感要够这个数。
+        /// 正面牌看正面情感，负面牌看负面情感
+        /// </summary>
+        public int MinEmotion;
+
         public override string ToString() => $"{Name}({Kind},{SpeedCost}速)";
     }
 }

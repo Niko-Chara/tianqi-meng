@@ -133,6 +133,7 @@ namespace Tianqi.Core.Battle
                 if (atk.Nullified)
                 {
                     result.Log.Add($"{atk.Actor} 的{atk.Profile.Kind}攻击被化解{(string.IsNullOrEmpty(atk.CancelReason) ? "" : "：" + atk.CancelReason)}");
+                    Mood(atk.Actor, 0, 1);
                     continue;
                 }
                 LandAttack(state, atk, actionRound, false, result);
@@ -253,6 +254,7 @@ namespace Tianqi.Core.Battle
             if (atk.Hits.Count == 0)
             {
                 result.Log.Add(atk.IsExplosion ? $"{atk.Actor} 的爆炸没有波及任何人" : $"{atk.Actor} 攻击落空");
+                Mood(atk.Actor, 0, 1);
                 return;
             }
 
@@ -269,6 +271,7 @@ namespace Tianqi.Core.Battle
                 if (result.Immune.Contains(target.Id))
                 {
                     result.Log.Add($"{target} 本行动轮无敌，{atk.Actor} 的攻击落空");
+                    Mood(atk.Actor, 0, 1);
                     result.Attacks.Add(new AttackEvent
                     {
                         AttackerId = atk.Actor.Id,
@@ -288,6 +291,10 @@ namespace Tianqi.Core.Battle
                         target.IsBlocking = false;
                         result.Immune.Add(target.Id);
                         result.Log.Add($"{target} 格挡成功，完全免伤并向 {atk.Actor} 弹反");
+
+                        // 挡下来算正面，打过去被挡算负面
+                        Mood(target, 1, 0);
+                        Mood(atk.Actor, 0, 1);
 
                         result.Attacks.Add(new AttackEvent
                         {
@@ -319,6 +326,13 @@ namespace Tianqi.Core.Battle
                 }
 
                 int absorbed = ApplyDamage(target, dmg, result);
+
+                // 命中：攻击方涨正面，挨打方涨负面
+                if (dmg > 0)
+                {
+                    Mood(atk.Actor, 1, 0);
+                    Mood(target, 0, 1);
+                }
 
                 result.Attacks.Add(new AttackEvent
                 {
@@ -575,6 +589,16 @@ namespace Tianqi.Core.Battle
             });
 
             result.Log.Add($"{c} 在 {pos} 放下了{def.Name}");
+        }
+
+        /// <summary>
+        /// 情感结算。打中涨正面，被打 / 落空 / 被化解涨负面。
+        /// 升级换牌由 Combatant.GainEmotion 记账，这里只负责加减
+        /// </summary>
+        private static void Mood(Combatant who, int positive, int negative)
+        {
+            if (who == null || !who.Alive) return;
+            who.GainEmotion(positive, negative);
         }
 
         private static int ApplyDamage(Combatant target, int dmg, RoundResult result)

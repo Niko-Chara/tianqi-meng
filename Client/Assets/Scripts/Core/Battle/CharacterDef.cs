@@ -27,6 +27,12 @@ namespace Tianqi.Core.Battle
         /// <summary>技能池，三选二</summary>
         public CardDef[] SkillPool = new CardDef[0];
 
+        /// <summary>
+        /// 这个角色专属的情感牌池。情感升级时从这里按正负比例抽候选。
+        /// 每张牌自带 Emotion 和 MinEmotion，别人拿不到
+        /// </summary>
+        public CardDef[] EmotionPool = new CardDef[0];
+
         public override string ToString() => Name;
     }
 }

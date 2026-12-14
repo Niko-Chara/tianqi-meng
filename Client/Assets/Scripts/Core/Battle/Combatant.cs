@@ -269,6 +269,53 @@ namespace Tianqi.Core.Battle
 
         public bool CanPaySpeed(int cost) => SpeedLeft >= cost;
 
+        // ------------------------------------------------------------ 情感
+
+        /// <summary>正面情感：打中人、格挡成功会涨</summary>
+        public int PositiveEmotion;
+
+        /// <summary>负面情感：被打、攻击落空、被化解会涨</summary>
+        public int NegativeEmotion;
+
+        /// <summary>当前情感等级，0 级起步</summary>
+        public int EmotionLevel;
+
+        /// <summary>升了几级但还没领牌。领一张减一</summary>
+        public int PendingEmotionCards;
+
+        /// <summary>升到第 n 级需要的情感总值。数组长度就是等级上限</summary>
+        public static readonly int[] EmotionThresholds = { 3, 7, 12, 18, 25 };
+
+        public int EmotionTotal => PositiveEmotion + NegativeEmotion;
+
+        public int MaxEmotionLevel => EmotionThresholds.Length;
+
+        /// <summary>按总情感算现在该是几级</summary>
+        public static int LevelForEmotion(int total)
+        {
+            int level = 0;
+            for (int i = 0; i < EmotionThresholds.Length; i++)
+                if (total >= EmotionThresholds[i]) level = i + 1;
+
+            return level;
+        }
+
+        /// <summary>涨情感，返回这次升了几级</summary>
+        public int GainEmotion(int positive, int negative)
+        {
+            if (positive > 0) PositiveEmotion += positive;
+            if (negative > 0) NegativeEmotion += negative;
+            if (positive <= 0 && negative <= 0) return 0;
+
+            int want = LevelForEmotion(EmotionTotal);
+            int gained = want - EmotionLevel;
+            if (gained <= 0) return 0;
+
+            EmotionLevel = want;
+            PendingEmotionCards += gained;
+            return gained;
+        }
+
         public override string ToString() => $"{Def.Name}#{Id}";
     }
 }
