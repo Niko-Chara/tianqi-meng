@@ -10,6 +10,9 @@ namespace Tianqi.Core.Battle
     {
         public readonly List<string> Log = new List<string>();
 
+        /// <summary>落地的攻击事件，供表现层做特效</summary>
+        public readonly List<AttackEvent> Attacks = new List<AttackEvent>();
+
         /// <summary>弹反产生的额外动作，由外层插成单独一轮</summary>
         public readonly List<PlannedAction> ExtraActions = new List<PlannedAction>();
 
@@ -266,6 +269,15 @@ namespace Tianqi.Core.Battle
                 if (result.Immune.Contains(target.Id))
                 {
                     result.Log.Add($"{target} 本行动轮无敌，{atk.Actor} 的攻击落空");
+                    result.Attacks.Add(new AttackEvent
+                    {
+                        AttackerId = atk.Actor.Id,
+                        TargetId = target.Id,
+                        From = atk.Origin,
+                        To = hit.Value,
+                        Damage = 0,
+                        Blocked = true
+                    });
                     continue;
                 }
 
@@ -276,6 +288,16 @@ namespace Tianqi.Core.Battle
                         target.IsBlocking = false;
                         result.Immune.Add(target.Id);
                         result.Log.Add($"{target} 格挡成功，完全免伤并向 {atk.Actor} 弹反");
+
+                        result.Attacks.Add(new AttackEvent
+                        {
+                            AttackerId = atk.Actor.Id,
+                            TargetId = target.Id,
+                            From = atk.Origin,
+                            To = hit.Value,
+                            Damage = 0,
+                            Blocked = true
+                        });
 
                         if (Directions.TryFromOffset(atk.Origin.X - target.Pos.X, atk.Origin.Y - target.Pos.Y, out var back))
                         {
@@ -296,7 +318,18 @@ namespace Tianqi.Core.Battle
                     result.Log.Add($"{target} 格挡生效，伤害减半到 {dmg}");
                 }
 
-                ApplyDamage(target, dmg, result);
+                int absorbed = ApplyDamage(target, dmg, result);
+
+                result.Attacks.Add(new AttackEvent
+                {
+                    AttackerId = atk.Actor.Id,
+                    TargetId = target.Id,
+                    From = atk.Origin,
+                    To = hit.Value,
+                    Damage = dmg,
+                    Killed = !target.Alive,
+                    ShieldAbsorbed = absorbed
+                });
             }
         }
 
@@ -515,13 +548,15 @@ namespace Tianqi.Core.Battle
             result.Log.Add($"{c} 在 {pos} 放下了{def.Name}");
         }
 
-        private static void ApplyDamage(Combatant target, int dmg, RoundResult result)
+        private static int ApplyDamage(Combatant target, int dmg, RoundResult result)
         {
-            if (dmg <= 0) return;
+            if (dmg <= 0) return 0;
 
             // 受伤百分比修正，100 为正常
             int pct = target.DamageTakenPercent;
             if (pct != 100) dmg = dmg * pct / 100;
+
+            int absorbedTotal = 0;
 
             // 假血先扛
             if (target.Shield > 0)
@@ -529,11 +564,12 @@ namespace Tianqi.Core.Battle
                 int absorbed = dmg < target.Shield ? dmg : target.Shield;
                 target.Shield -= absorbed;
                 dmg -= absorbed;
+                absorbedTotal = absorbed;
 
                 if (absorbed > 0)
                     result.Log.Add($"{target} 的护盾吸收 {absorbed} 点，剩余护盾 {target.Shield}");
 
-                if (dmg <= 0) return;
+                if (dmg <= 0) return absorbedTotal;
             }
 
             target.Hp -= dmg;
@@ -547,6 +583,8 @@ namespace Tianqi.Core.Battle
             {
                 result.Log.Add($"{target} 受到 {dmg} 点伤害，剩余 {target.Hp}");
             }
+
+            return absorbedTotal;
         }
 
         // ---------------------------------------------------------------- 工具

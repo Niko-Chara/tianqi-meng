@@ -23,6 +23,7 @@ namespace Tianqi.Client
         private Combatant _player;
         private Sprite _cellSprite;
         private Sprite _unitSprite;
+        private Sprite _barSprite;
 
         private readonly Dictionary<int, GameObject> _unitObjects = new Dictionary<int, GameObject>();
         private readonly Dictionary<int, GameObject> _facingObjects = new Dictionary<int, GameObject>();
@@ -49,6 +50,9 @@ namespace Tianqi.Client
 
         /// <summary>飘字：伤害、治疗之类的即时反馈</summary>
         private readonly List<FloatText> _floats = new List<FloatText>();
+
+        /// <summary>本轮结算产生的攻击事件，结算完统一播放特效</summary>
+        private readonly List<AttackEvent> _pendingFx = new List<AttackEvent>();
 
         private class FloatText
         {
@@ -84,8 +88,9 @@ namespace Tianqi.Client
 
         private void Start()
         {
-            _cellSprite = MakeSprite();
-            _unitSprite = MakeSprite();
+            _cellSprite = MakeRoundSprite(48, 9);
+            _unitSprite = MakeCircleSprite(48);
+            _barSprite = MakeSprite();
 
             SetupCamera();
             SetupState();
@@ -214,7 +219,7 @@ namespace Tianqi.Client
                 dirGo.transform.localScale = new Vector3(0.1f, 0.34f, 1f);
 
                 var dirSr = dirGo.AddComponent<SpriteRenderer>();
-                dirSr.sprite = _unitSprite;
+                dirSr.sprite = _barSprite;
                 dirSr.color = new Color(1f, 0.95f, 0.55f, 0.85f);
                 dirSr.sortingOrder = 1;
 
@@ -293,8 +298,13 @@ namespace Tianqi.Client
 
                 var result = ActionRoundResolver.Resolve(_state, actions, round);
                 summary.AddRange(result.Log);
+                _pendingFx.AddRange(result.Attacks);
                 round++;
             }
+
+            // 攻击连线
+            for (int i = 0; i < _pendingFx.Count; i++) PlayHitFx(_pendingFx[i]);
+            _pendingFx.Clear();
 
             // 血量变化转成飘字
             foreach (var c in _state.Combatants)
@@ -530,6 +540,54 @@ namespace Tianqi.Client
             }
         }
 
+        /// <summary>攻击特效：打中画红线，被挡画蓝线</summary>
+        private void PlayHitFx(AttackEvent ev)
+        {
+            var from = World(ev.From);
+            var to = World(ev.To);
+
+            if (from == to) return;
+
+            var color = ev.Blocked
+                ? new Color(0.45f, 0.78f, 1f, 0.85f)
+                : new Color(1f, 0.52f, 0.36f, 0.9f);
+
+            StartCoroutine(Beam(from, to, color));
+        }
+
+        private IEnumerator Beam(Vector3 from, Vector3 to, Color color)
+        {
+            const float life = 0.26f;
+
+            var go = new GameObject("beam");
+            go.transform.SetParent(transform, false);
+
+            var lr = go.AddComponent<LineRenderer>();
+            lr.useWorldSpace = true;
+            lr.positionCount = 2;
+            lr.SetPosition(0, from);
+            lr.SetPosition(1, to);
+            lr.startWidth = 0.09f;
+            lr.endWidth = 0.03f;
+            lr.numCapVertices = 2;
+            lr.sortingOrder = 5;
+
+            var shader = Shader.Find("Sprites/Default");
+            if (shader != null) lr.material = new Material(shader);
+
+            float t = 0f;
+            while (t < life)
+            {
+                t += Time.deltaTime;
+                float a = Mathf.Clamp01(1f - t / life);
+                lr.startColor = new Color(color.r, color.g, color.b, color.a * a);
+                lr.endColor = new Color(color.r, color.g, color.b, color.a * a);
+                yield return null;
+            }
+
+            Destroy(go);
+        }
+
         /// <summary>单位位置过渡，避免瞬移</summary>
         private IEnumerator AnimateMove(Dictionary<int, Vector3> starts)
         {
@@ -632,13 +690,22 @@ namespace Tianqi.Client
                 var rect = new Rect(startX + i * (w + gap), y, w, h);
                 var text = $"{card.Name}\n{card.SpeedCost} 速" + (card == _pendingCard ? "\n选中" : "");
 
+                bool affordable = _player.CanPaySpeed(card.SpeedCost);
+                GUI.backgroundColor = card == _pendingCard
+                    ? new Color(0.95f, 0.78f, 0.38f)
+                    : (affordable ? new Color(0.30f, 0.36f, 0.52f) : new Color(0.24f, 0.24f, 0.28f));
+
                 if (GUI.Button(rect, text, _buttonStyle)) OnCardClicked(card);
             }
+
+            GUI.backgroundColor = new Color(0.36f, 0.52f, 0.40f);
 
             if (GUI.Button(new Rect((Screen.width - 150) / 2, Screen.height - 40, 150, 32), "开打", _buttonStyle))
             {
                 EndSmallRound();
             }
+
+            GUI.backgroundColor = Color.white;
 
             GUI.Label(new Rect(16, Screen.height - 40, 260, 26),
                 $"速度 {_player.SpeedLeft}/{_player.EffectiveSpeed}    槽位 {_player.UsedSlots}", _labelStyle);
@@ -723,6 +790,59 @@ namespace Tianqi.Client
             tex.Apply();
 
             return Sprite.Create(tex, new Rect(0, 0, n, n), new Vector2(0.5f, 0.5f), n);
+        }
+
+        /// <summary>圆角方块，给格子用</summary>
+        private static Sprite MakeRoundSprite(int size, int radius)
+        {
+            var tex = new Texture2D(size, size) { filterMode = FilterMode.Bilinear };
+            var pixels = new Color[size * size];
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = 0f;
+                    float dy = 0f;
+
+                    if (x < radius) dx = radius - x;
+                    else if (x >= size - radius) dx = x - (size - radius - 1);
+
+                    if (y < radius) dy = radius - y;
+                    else if (y >= size - radius) dy = y - (size - radius - 1);
+
+                    bool outside = dx * dx + dy * dy > radius * radius;
+                    pixels[y * size + x] = outside ? Color.clear : Color.white;
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply();
+
+            return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), size);
+        }
+
+        /// <summary>圆形，给单位用</summary>
+        private static Sprite MakeCircleSprite(int size)
+        {
+            var tex = new Texture2D(size, size) { filterMode = FilterMode.Bilinear };
+            var pixels = new Color[size * size];
+            float r = size * 0.5f;
+
+            for (int y = 0; y < size; y++)
+            {
+                for (int x = 0; x < size; x++)
+                {
+                    float dx = x + 0.5f - r;
+                    float dy = y + 0.5f - r;
+                    pixels[y * size + x] = (dx * dx + dy * dy) <= r * r ? Color.white : Color.clear;
+                }
+            }
+
+            tex.SetPixels(pixels);
+            tex.Apply();
+
+            return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), size);
         }
     }
 }
