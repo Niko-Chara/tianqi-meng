@@ -21,7 +21,8 @@ namespace Tianqi.Core.Cards
         Block = 2,
         Rest = 3,
         Skill = 4,
-        Consumable = 5
+        Consumable = 5,
+        Place = 6
     }
 
     /// <summary>卡牌定义。攻击的伤害、范围、类型不在这里，挂在角色身上</summary>
@@ -45,6 +46,9 @@ namespace Tianqi.Core.Cards
 
         /// <summary>技能牌可自带攻击数据，null 表示走角色那套</summary>
         public AttackProfile OwnAttack;
+
+        /// <summary>放置类牌挂的放置物定义</summary>
+        public PlacableDef Placable;
 
         public override string ToString() => $"{Name}({Kind},{SpeedCost}速)";
     }

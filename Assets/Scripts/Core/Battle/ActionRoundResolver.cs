@@ -87,7 +87,7 @@ namespace Tianqi.Core.Battle
                         ResolveMove(state, action, result);
                         break;
                     case ActionPriority.Place:
-                        result.Log.Add($"{action.Actor} 放置暗器（机制未实现）");
+                        ResolvePlace(state, action, actionRound, result);
                         break;
                     case ActionPriority.Attack:
                     {
@@ -295,6 +295,9 @@ namespace Tianqi.Core.Battle
 
             if (profile.RequiresFacing && action.Card.UsesFacing) actor.Facing = action.Facing;
 
+            // 触发攻击从放置点发起，普通攻击从角色当前位置
+            var origin = action.TargetCell.IsValid ? action.TargetCell : actor.Pos;
+
             bool isProjectile = IsProjectileKind(profile.Kind);
             List<GridPos> path = null;
             List<GridPos> cells;
@@ -302,12 +305,12 @@ namespace Tianqi.Core.Battle
             if (isProjectile && profile.Shape == ShapeKind.Forward)
             {
                 // 飞行物逐格推进，撞人即停，撞障碍即消
-                path = BuildPath(state, actor.Pos, actor.Facing, profile.Distance);
+                path = BuildPath(state, origin, actor.Facing, profile.Distance);
                 cells = path;
             }
             else
             {
-                cells = AttackResolver.ResolveShape(actor.Pos, actor.Facing, profile, state.Map);
+                cells = AttackResolver.ResolveShape(origin, actor.Facing, profile, state.Map);
             }
 
             var hits = new List<KeyValuePair<Combatant, GridPos>>();
@@ -328,9 +331,9 @@ namespace Tianqi.Core.Battle
                 Path = path,
                 FacingDir = actor.Facing,
                 IsProjectile = isProjectile,
-                Origin = actor.Pos,
+                Origin = origin,
                 Hits = hits,
-                Damage = actor.Panel.Attack
+                Damage = action.LockedDamage >= 0 ? action.LockedDamage : actor.Panel.Attack
             };
         }
 
@@ -386,6 +389,64 @@ namespace Tianqi.Core.Battle
             c.Pos = dst;
             c.Facing = action.Facing;
             result.Log.Add($"{c} 从 {from} 移动到 {dst}");
+        }
+
+        private static void ResolvePlace(BattleState state, PlannedAction action, int actionRound, RoundResult result)
+        {
+            var c = action.Actor;
+            var def = action.Card.Placable;
+
+            if (def == null)
+            {
+                result.Log.Add($"{c} 的{action.Card.Name}没有放置物定义");
+                return;
+            }
+
+            var pos = action.TargetCell;
+            if (!pos.IsValid)
+            {
+                Directions.ToOffset(action.Facing, out int dx, out int dy);
+                pos = c.Pos.Offset(dx, dy);
+            }
+
+            if (!state.Map.InBounds(pos))
+            {
+                result.Log.Add($"{c} 想把{def.Name}放在 {pos}，出界");
+                return;
+            }
+
+            if (c.Pos.ChebyshevDistance(pos) > def.PlaceRange)
+            {
+                result.Log.Add($"{c} 想把{def.Name}放在 {pos}，超出放置范围 {def.PlaceRange}");
+                return;
+            }
+
+            // 每人上限，超了顶掉最旧的
+            int owned = 0;
+            int oldest = -1;
+            for (int i = 0; i < state.Placables.Count; i++)
+            {
+                if (state.Placables[i].Owner.Id != c.Id) continue;
+                owned++;
+                if (oldest < 0) oldest = i;
+            }
+            if (owned >= state.MaxPlacablesPerOwner && oldest >= 0)
+                state.Placables.RemoveAt(oldest);
+
+            state.Placables.Add(new Placable
+            {
+                Def = def,
+                Owner = c,
+                Pos = pos,
+                Damage = c.Panel.Attack, // 放置时锁死，之后面板变化不影响
+                Facing = action.Facing,
+                TriggersLeft = def.MaxTriggers,
+                RoundsLeft = def.LifetimeRounds,
+                Armed = def.ImmediateTrigger,
+                CastRound = actionRound
+            });
+
+            result.Log.Add($"{c} 在 {pos} 放下了{def.Name}");
         }
 
         private static void ApplyDamage(Combatant target, int dmg, RoundResult result)

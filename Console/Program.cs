@@ -37,6 +37,9 @@ namespace Tianqi.ConsoleApp
                 case "thrown":
                     RunThrown();
                     break;
+                case "trap":
+                    RunTrap();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -188,6 +191,63 @@ namespace Tianqi.ConsoleApp
             }, 1);
 
             Summary(state, blocker, thrower);
+        }
+
+        /// <summary>放置暗器，等人踩进来触发</summary>
+        private static void RunTrap()
+        {
+            var state = NewState();
+
+            var trapDef = new PlacableDef
+            {
+                Id = "needle",
+                Name = "暗器",
+                PlaceRange = 1,
+                TriggerRange = 1,
+                ImmediateTrigger = false,
+                MaxTriggers = 1,
+                Attack = AttackProfile.AroundMe(1)
+            };
+
+            var trapCard = new CardDef
+            {
+                Id = "needle",
+                Name = "暗器",
+                Kind = CardKind.Place,
+                SpeedCost = 1,
+                SlotPatterns = new SlotMask[0],
+                UsesFacing = true,
+                Placable = trapDef
+            };
+
+            var trapperDef = Define("trapper", "布陷者(攻10)", 4, 3, AttackProfile.Melee());
+            var walkerDef = Define("walker", "路人", 2, 2, AttackProfile.Melee());
+
+            var trapper = Spawn(state, 1, trapperDef, 3, 4, Facing.Up);
+            var walker = Spawn(state, 2, walkerDef, 3, 1, Facing.Down);
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) =>
+            {
+                var list = new List<PlannedAction>();
+                if (c.Id == 1)
+                {
+                    list.Add(new PlannedAction
+                    {
+                        Actor = c,
+                        Card = trapCard,
+                        Facing = Facing.Up,
+                        Priority = ActionPriority.Place
+                    });
+                }
+                else
+                {
+                    Add(list, c, CardLibrary.Move, Facing.Down);
+                }
+                return list;
+            }, 2);
+
+            Summary(state, trapper, walker);
         }
 
         private static IList<PlannedAction> PlanBoth(Combatant c, Facing first, Facing second)

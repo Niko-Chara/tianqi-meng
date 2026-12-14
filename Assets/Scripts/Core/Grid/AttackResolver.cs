@@ -39,12 +39,12 @@ namespace Tianqi.Core.Grid
 
                 case ShapeKind.Around:
                 {
+                    // 含中心格。踩在上面的人要能被打到，排除自己交给命中环节做
                     int r = profile.Distance;
                     for (int oy = -r; oy <= r; oy++)
                     {
                         for (int ox = -r; ox <= r; ox++)
                         {
-                            if (ox == 0 && oy == 0) continue;
                             var pos = origin.Offset(ox, oy);
                             if (map.InBounds(pos)) cells.Add(pos);
                         }

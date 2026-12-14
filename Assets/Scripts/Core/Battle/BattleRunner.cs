@@ -54,19 +54,30 @@ namespace Tianqi.Core.Battle
 
             while (!State.IsOver)
             {
-                // 弹反单独成一轮，该轮只有这张牌生效，不参与优先级排序
+                // 弹反、放置物触发，单独成一轮
                 if (pending.Count > 0)
                 {
                     State.ActionRound = round;
-                    _log($"--- 行动轮 {round}（弹反） ---");
+                    _log($"--- 行动轮 {round}（额外） ---");
                     var extra = ActionRoundResolver.Resolve(State, pending, round);
                     foreach (var line in extra.Log) _log("  " + line);
-                    pending = extra.ExtraActions;
+
+                    pending = new List<PlannedAction>();
+                    pending.AddRange(extra.ExtraActions);
+                    pending.AddRange(State.CheckTriggers(round));
+
                     round++;
                     continue;
                 }
 
-                if (!queues.Values.Any(q => q.Count > 0)) break;
+                if (!queues.Values.Any(q => q.Count > 0))
+                {
+                    // 队列空了也要给放置物一次触发机会
+                    var late = State.CheckTriggers(round);
+                    if (late.Count == 0) break;
+                    pending.AddRange(late);
+                    continue;
+                }
 
                 State.ActionRound = round;
 
@@ -81,7 +92,11 @@ namespace Tianqi.Core.Battle
                 _log($"--- 行动轮 {round} ---");
                 var result = ActionRoundResolver.Resolve(State, actions, round);
                 foreach (var line in result.Log) _log("  " + line);
-                pending = result.ExtraActions;
+
+                // 弹反优先，其次才是放置物触发
+                pending = new List<PlannedAction>();
+                pending.AddRange(result.ExtraActions);
+                pending.AddRange(State.CheckTriggers(round));
 
                 round++;
             }

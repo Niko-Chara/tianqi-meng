@@ -20,6 +20,9 @@ namespace Tianqi.Core.Battle
         /// <summary>弹反产生的额外动作，不占正常排程</summary>
         public bool IsExtra;
 
+        /// <summary>锁死的伤害，小于 0 表示按当前面板算。放置物触发用这个</summary>
+        public int LockedDamage = -1;
+
         public override string ToString()
             => $"{Actor} -> {Card?.Name} [{Priority}] 朝向 {Facing}";
     }
