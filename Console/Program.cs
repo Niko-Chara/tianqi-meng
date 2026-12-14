@@ -3,6 +3,7 @@ using System.Collections.Generic;
 using System.IO;
 using System.Linq;
 using System.Text;
+using Tianqi.Core.Ai;
 using Tianqi.Core.Battle;
 using Tianqi.Core.Cards;
 using Tianqi.Core.Grid;

@@ -1,5 +1,6 @@
 using System.Collections.Generic;
 using UnityEngine;
+using Tianqi.Core.Ai;
 using Tianqi.Core.Battle;
 using Tianqi.Core.Cards;
 using Tianqi.Core.Grid;
@@ -7,25 +8,39 @@ using Tianqi.Core.Grid;
 namespace Tianqi.Client
 {
     /// <summary>
-    /// 最小棋盘表现层：7×7 格子、四个单位、点选高亮。
-    /// 不依赖场景文件，进入 Play 自动生成，方便快速看效果。
+    /// 棋盘表现层 + 最小对局循环。
+    /// 玩家固定是 1 号，其余由 SimpleAi 驱动。
+    /// 进入 Play 自动生成，不需要配场景。
     /// </summary>
     public class BoardView : MonoBehaviour
     {
         private const int Size = 7;
+        private const int PlayerId = 1;
+        private const int SmallRoundsPerBig = 5;
 
         private BattleState _state;
+        private Combatant _player;
         private Sprite _cellSprite;
         private Sprite _unitSprite;
 
         private readonly Dictionary<int, GameObject> _unitObjects = new Dictionary<int, GameObject>();
         private readonly Dictionary<int, SpriteRenderer> _cellRenderers = new Dictionary<int, SpriteRenderer>();
+        private readonly HashSet<int> _rangeCells = new HashSet<int>();
 
         private GridPos _selected = GridPos.Invalid;
-        private string _statusLine = "点击单位看攻击范围，按 R 推演一轮";
-        private int _round = 1;
+        private string _statusLine = "点单位看攻击范围，点手牌出牌，然后按「开打」";
+        private string _hintLine = "";
 
-        private readonly HashSet<int> _rangeCells = new HashSet<int>();
+        private int _bigRound = 1;
+        private int _smallRound = 1;
+        private bool _committing;
+        private bool _gameOver;
+        private List<PlannedAction> _playerPlan = new List<PlannedAction>();
+        private CardDef _pendingCard;
+
+        private GUIStyle _labelStyle;
+        private GUIStyle _unitStyle;
+        private GUIStyle _buttonStyle;
 
         private static readonly Color[] UnitColors =
         {
@@ -52,7 +67,12 @@ namespace Tianqi.Client
             SetupState();
             BuildBoard();
             BuildUnits();
+
+            foreach (var c in _state.Combatants) c.OnBigRoundStart();
+            BeginSmallRound();
         }
+
+        // ------------------------------------------------------------ 初始化
 
         private void SetupCamera()
         {
@@ -65,25 +85,26 @@ namespace Tianqi.Client
             }
 
             cam.orthographic = true;
-            cam.orthographicSize = 4.6f;
+            cam.orthographicSize = 4.8f;
             cam.clearFlags = CameraClearFlags.SolidColor;
             cam.backgroundColor = new Color(0.07f, 0.07f, 0.09f);
-            cam.transform.position = new Vector3((Size - 1) * 0.5f, (Size - 1) * 0.5f, -10f);
+            cam.transform.position = new Vector3((Size - 1) * 0.5f, (Size - 1) * 0.5f - 0.4f, -10f);
         }
 
         private void SetupState()
         {
             _state = new BattleState(new GridMap(Size, Size));
 
-            var swordsmanDef = MakeChar("swordsman", "剑士", 4, 3, AttackProfile.Melee());
-            var archerDef = MakeChar("archer", "弓手", 2, 4, AttackProfile.Line(3));
-            var brawlerDef = MakeChar("brawler", "剑士B", 4, 3, AttackProfile.Melee());
-            var archer2Def = MakeChar("archer2", "弓手B", 2, 4, AttackProfile.Line(3));
+            var swordsman = MakeChar("swordsman", "剑士", 4, 3, AttackProfile.Melee());
+            var archer = MakeChar("archer", "弓手", 2, 4, AttackProfile.Line(3));
+            var brawler = MakeChar("brawler", "剑士B", 4, 3, AttackProfile.Melee());
+            var archer2 = MakeChar("archer2", "弓手B", 2, 4, AttackProfile.Line(3));
 
-            _state.Add(Spawn(1, swordsmanDef, 1, 1, Facing.DownRight));
-            _state.Add(Spawn(2, archerDef, 5, 1, Facing.DownLeft));
-            _state.Add(Spawn(3, brawlerDef, 1, 5, Facing.UpRight));
-            _state.Add(Spawn(4, archer2Def, 5, 5, Facing.UpLeft));
+            _player = Spawn(1, swordsman, 1, 1, Facing.DownRight);
+            _state.Add(_player);
+            _state.Add(Spawn(2, archer, 5, 1, Facing.DownLeft));
+            _state.Add(Spawn(3, brawler, 1, 5, Facing.UpRight));
+            _state.Add(Spawn(4, archer2, 5, 5, Facing.UpLeft));
         }
 
         private static CharacterDef MakeChar(string id, string name, int strength, int agility, AttackProfile attack)
@@ -112,9 +133,7 @@ namespace Tianqi.Client
 
                     var sr = go.AddComponent<SpriteRenderer>();
                     sr.sprite = _cellSprite;
-                    sr.color = (x + y) % 2 == 0
-                        ? new Color(0.15f, 0.15f, 0.19f)
-                        : new Color(0.12f, 0.12f, 0.16f);
+                    sr.color = CellBaseColor(pos);
 
                     _cellRenderers[Key(pos)] = sr;
                 }
@@ -139,13 +158,88 @@ namespace Tianqi.Client
             }
         }
 
-        private void Update()
+        // ------------------------------------------------------------ 回合流程
+
+        private void BeginSmallRound()
         {
-            if (Input.GetKeyDown(KeyCode.R))
+            if (_gameOver) return;
+
+            foreach (var c in _state.Combatants) c.OnSmallRoundStart();
+
+            _playerPlan = new List<PlannedAction>();
+            _pendingCard = null;
+            _committing = true;
+            _hintLine = "";
+            _statusLine = $"大回合 {_bigRound} · 小回合 {_smallRound}：点手牌出牌，点格子定方向，出完点「开打」";
+            RefreshCells();
+        }
+
+        private void EndSmallRound()
+        {
+            if (!_committing) return;
+            _committing = false;
+
+            // 收 AI 的动作
+            var aiQueues = new Dictionary<int, Queue<PlannedAction>>();
+            foreach (var c in _state.Combatants)
             {
-                StepRound();
+                if (c.Id == PlayerId || !c.Alive) continue;
+                var target = NearestEnemy(c);
+                var plan = target == null
+                    ? new List<PlannedAction>()
+                    : SimpleAi.Plan(_state, c, target);
+                aiQueues[c.Id] = new Queue<PlannedAction>(plan);
+            }
+
+            var playerQueue = new Queue<PlannedAction>(_playerPlan);
+            int round = 1;
+            var summary = new List<string>();
+
+            while (true)
+            {
+                var actions = new List<PlannedAction>();
+                if (playerQueue.Count > 0) actions.Add(playerQueue.Dequeue());
+                foreach (var q in aiQueues.Values)
+                    if (q.Count > 0) actions.Add(q.Dequeue());
+
+                if (actions.Count == 0) break;
+
+                var result = ActionRoundResolver.Resolve(_state, actions, round);
+                summary.AddRange(result.Log);
+                round++;
+            }
+
+            SyncUnits();
+            _rangeCells.Clear();
+
+            _statusLine = summary.Count == 0 ? "这一轮没人动" : string.Join("   ·   ", summary.ToArray());
+            if (_statusLine.Length > 240) _statusLine = _statusLine.Substring(0, 240) + "…";
+
+            if (!_player.Alive || _state.IsOver)
+            {
+                _gameOver = true;
+                _hintLine = _player.Alive ? "你还活着，赢了" : "你被击倒了";
+                RefreshCells();
                 return;
             }
+
+            _smallRound++;
+            if (_smallRound > SmallRoundsPerBig)
+            {
+                _smallRound = 1;
+                _bigRound++;
+                foreach (var c in _state.Combatants) c.OnBigRoundStart();
+                _hintLine = $"进入大回合 {_bigRound}，速度与消耗牌已重置";
+            }
+
+            BeginSmallRound();
+        }
+
+        // ------------------------------------------------------------ 输入
+
+        private void Update()
+        {
+            if (_gameOver) return;
 
             if (!Input.GetMouseButtonDown(0)) return;
 
@@ -157,12 +251,36 @@ namespace Tianqi.Client
             int y = Size - 1 - Mathf.RoundToInt(world.y);
             if (x < 0 || x >= Size || y < 0 || y >= Size) return;
 
-            var pos = new GridPos(x, y);
+            OnCellClicked(new GridPos(x, y));
+        }
+
+        private void OnCellClicked(GridPos pos)
+        {
             _selected = pos;
             _rangeCells.Clear();
 
             var occupant = _state.At(pos);
-            if (occupant == null)
+
+            if (_pendingCard != null && _committing)
+            {
+                var dir = _player.Facing;
+                if (pos != _player.Pos &&
+                    Directions.TryFromOffset(pos.X - _player.Pos.X, pos.Y - _player.Pos.Y, out var d))
+                {
+                    dir = d;
+                }
+
+                if (SimpleAi.AddCard(_playerPlan, _player, _pendingCard, dir))
+                {
+                    _statusLine = $"排入 {_pendingCard.Name}，朝 {dir}，剩余速度 {_player.SpeedLeft}/{_player.EffectiveSpeed}";
+                    _pendingCard = null;
+                }
+                else
+                {
+                    _statusLine = "打不出：速度不够，或者槽位占满了";
+                }
+            }
+            else if (occupant == null)
             {
                 _statusLine = $"空格 {pos}";
             }
@@ -177,91 +295,14 @@ namespace Tianqi.Client
             RefreshCells();
         }
 
-        /// <summary>按一下推演一个行动轮，所有人同时出招</summary>
-        private void StepRound()
+        private void OnCardClicked(CardDef card)
         {
-            var actions = new List<PlannedAction>();
-
-            foreach (var c in _state.Combatants)
-            {
-                if (!c.Alive) continue;
-                var action = SimplePlan(c);
-                if (action != null) actions.Add(action);
-            }
-
-            if (actions.Count == 0)
-            {
-                _statusLine = "没有可执行的动作";
-                return;
-            }
-
-            var result = ActionRoundResolver.Resolve(_state, actions, _round);
-            _round++;
-
-            SyncUnits();
-            _rangeCells.Clear();
-
-            _statusLine = string.Join("   ·   ", result.Log);
-            if (_statusLine.Length > 220) _statusLine = _statusLine.Substring(0, 220) + "…";
-
-            RefreshCells();
+            if (!_committing) return;
+            _pendingCard = card;
+            _statusLine = $"已选 {card.Name}，点一个格子决定方向";
         }
 
-        /// <summary>够得着就打，够不着就朝最近的人走</summary>
-        private PlannedAction SimplePlan(Combatant c)
-        {
-            var target = NearestEnemy(c);
-            if (target == null) return null;
-
-            var profile = c.Def.BasicAttack;
-
-            if (Directions.TryFromOffset(target.Pos.X - c.Pos.X, target.Pos.Y - c.Pos.Y, out var toward))
-            {
-                var cells = AttackResolver.ResolveShape(c.Pos, toward, profile, _state.Map);
-                for (int i = 0; i < cells.Count; i++)
-                {
-                    if (cells[i] == target.Pos)
-                    {
-                        return new PlannedAction
-                        {
-                            Actor = c,
-                            Card = CardLibrary.Attack,
-                            Facing = toward,
-                            Priority = ActionPriority.Attack
-                        };
-                    }
-                }
-
-                return new PlannedAction
-                {
-                    Actor = c,
-                    Card = CardLibrary.Move,
-                    Facing = toward,
-                    Priority = ActionPriority.Move
-                };
-            }
-
-            return null;
-        }
-
-        private Combatant NearestEnemy(Combatant self)
-        {
-            Combatant best = null;
-            int bestD = int.MaxValue;
-
-            foreach (var other in _state.Combatants)
-            {
-                if (!other.Alive || other.Id == self.Id) continue;
-                int d = self.Pos.ChebyshevDistance(other.Pos);
-                if (d < bestD)
-                {
-                    bestD = d;
-                    best = other;
-                }
-            }
-
-            return best;
-        }
+        // ------------------------------------------------------------ 渲染
 
         private void SyncUnits()
         {
@@ -274,8 +315,15 @@ namespace Tianqi.Client
                 if (sr != null)
                 {
                     var color = UnitColors[(c.Id - 1) % UnitColors.Length];
-                    sr.color = c.Alive ? color : new Color(color.r * 0.35f, color.g * 0.35f, color.b * 0.35f, 0.5f);
+                    sr.color = c.Alive ? color : new Color(color.r * 0.35f, color.g * 0.35f, color.b * 0.35f, 0.45f);
+                    sr.sortingOrder = c.Id == PlayerId ? 3 : 2;
                 }
+            }
+
+            foreach (var c in _state.Combatants)
+            {
+                if (!_unitObjects.TryGetValue(c.Id, out var go)) continue;
+                go.transform.localScale = c.Id == PlayerId ? Vector3.one * 0.68f : Vector3.one * 0.58f;
             }
         }
 
@@ -284,47 +332,31 @@ namespace Tianqi.Client
             foreach (var kv in _cellRenderers)
             {
                 int key = kv.Key;
-                Color color;
+                var p = new GridPos(key % Size, key / Size);
 
-                if (key == Key(_selected))
-                    color = new Color(0.40f, 0.40f, 0.55f);
-                else if (_rangeCells.Contains(key))
-                    color = new Color(0.52f, 0.26f, 0.28f);
-                else if ((key % Size + key / Size) % 2 == 0)
-                    color = new Color(0.15f, 0.15f, 0.19f);
-                else
-                    color = new Color(0.12f, 0.12f, 0.16f);
-
-                kv.Value.color = color;
+                if (key == Key(_selected)) kv.Value.color = new Color(0.42f, 0.42f, 0.58f);
+                else if (_rangeCells.Contains(key)) kv.Value.color = new Color(0.55f, 0.26f, 0.28f);
+                else kv.Value.color = CellBaseColor(p);
             }
         }
 
-        private GUIStyle _labelStyle;
-        private GUIStyle _unitStyle;
+        private static Color CellBaseColor(GridPos p)
+            => (p.X + p.Y) % 2 == 0
+                ? new Color(0.15f, 0.15f, 0.19f)
+                : new Color(0.12f, 0.12f, 0.16f);
 
         private void OnGUI()
         {
-            if (_labelStyle == null)
-            {
-                _labelStyle = new GUIStyle(GUI.skin.label)
-                {
-                    fontSize = 18,
-                    normal = { textColor = new Color(0.85f, 0.85f, 0.92f) }
-                };
+            EnsureStyles();
 
-                _unitStyle = new GUIStyle(GUI.skin.label)
-                {
-                    fontSize = 11,
-                    alignment = TextAnchor.MiddleCenter,
-                    normal = { textColor = new Color(0.9f, 0.9f, 0.95f) }
-                };
-            }
-
-            GUI.Label(new Rect(16, 12, 900, 28), "天启：梦之乡 · 棋盘原型", _labelStyle);
-            GUI.Label(new Rect(16, 40, 900, 28), _statusLine, _labelStyle);
-            GUI.Label(new Rect(16, 68, 900, 28), $"第 {_round} 行动轮    点击单位看攻击范围（红），按 R 推演一轮", _labelStyle);
+            GUI.Label(new Rect(16, 10, 1200, 26), "天启：梦之乡 · 棋盘原型", _labelStyle);
+            GUI.Label(new Rect(16, 36, 1200, 26), _statusLine, _labelStyle);
+            GUI.Label(new Rect(16, 62, 1200, 26),
+                $"大回合 {_bigRound} · 小回合 {_smallRound}/5" + (string.IsNullOrEmpty(_hintLine) ? "" : "    " + _hintLine),
+                _labelStyle);
 
             DrawUnitBars();
+            DrawHand();
         }
 
         private void DrawUnitBars()
@@ -350,6 +382,82 @@ namespace Tianqi.Client
                 GUI.color = Color.white;
                 GUI.Label(new Rect(x - 12f, y + 8f, 76f, 16f), $"{c.Def.Name} {c.Hp}", _unitStyle);
             }
+        }
+
+        private void DrawHand()
+        {
+            if (!_committing || _player == null || !_player.Alive) return;
+
+            const int w = 112;
+            const int h = 46;
+            const int gap = 6;
+
+            int count = _player.Hand.Count;
+            int total = count * (w + gap) - gap;
+            int startX = (Screen.width - total) / 2;
+            int y = Screen.height - 92;
+
+            for (int i = 0; i < count; i++)
+            {
+                var card = _player.Hand[i];
+                var rect = new Rect(startX + i * (w + gap), y, w, h);
+                var text = $"{card.Name}\n{card.SpeedCost} 速" + (card == _pendingCard ? "\n选中" : "");
+
+                if (GUI.Button(rect, text, _buttonStyle)) OnCardClicked(card);
+            }
+
+            if (GUI.Button(new Rect((Screen.width - 150) / 2, Screen.height - 40, 150, 32), "开打", _buttonStyle))
+            {
+                EndSmallRound();
+            }
+
+            GUI.Label(new Rect(16, Screen.height - 40, 260, 26),
+                $"速度 {_player.SpeedLeft}/{_player.EffectiveSpeed}    槽位 {_player.UsedSlots}", _labelStyle);
+        }
+
+        private void EnsureStyles()
+        {
+            if (_labelStyle != null) return;
+
+            _labelStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 17,
+                normal = { textColor = new Color(0.85f, 0.85f, 0.92f) }
+            };
+
+            _unitStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 11,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { textColor = new Color(0.9f, 0.9f, 0.95f) }
+            };
+
+            _buttonStyle = new GUIStyle(GUI.skin.button)
+            {
+                fontSize = 13,
+                alignment = TextAnchor.MiddleCenter
+            };
+        }
+
+        // ------------------------------------------------------------ 工具
+
+        private Combatant NearestEnemy(Combatant self)
+        {
+            Combatant best = null;
+            int bestD = int.MaxValue;
+
+            foreach (var other in _state.Combatants)
+            {
+                if (!other.Alive || other.Id == self.Id) continue;
+                int d = self.Pos.ChebyshevDistance(other.Pos);
+                if (d < bestD)
+                {
+                    bestD = d;
+                    best = other;
+                }
+            }
+
+            return best;
         }
 
         private static int Key(GridPos p) => p.Y * Size + p.X;
