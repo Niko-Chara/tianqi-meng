@@ -82,6 +82,9 @@ namespace Tianqi.ConsoleApp
                 case "diagonal":
                     RunDiagonal();
                     break;
+                case "rest":
+                    RunRest();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -916,6 +919,84 @@ namespace Tianqi.ConsoleApp
             };
 
             return ActionRoundResolver.Resolve(state, new List<PlannedAction> { action }, 1);
+        }
+
+        /// <summary>稍息：不算行动、不断格挡，但占一个行动轮来拖时机</summary>
+        private static void RunRest()
+        {
+            // 1. 稍息不该断格挡
+            var state = NewState();
+            var defender = Spawn(state, 1, Define("def", "盾兵", 2, 3, AttackProfile.Melee()), 3, 3, Facing.Down);
+            var attacker = Spawn(state, 2, Define("atk", "剑士", 4, 3, AttackProfile.Melee()), 3, 2, Facing.Down);
+
+            defender.OnBigRoundStart();
+            attacker.OnBigRoundStart();
+            defender.OnSmallRoundStart();
+            attacker.OnSmallRoundStart();
+
+            int startHp = defender.Hp;
+            int full = attacker.EffectiveAttack;
+            Console.WriteLine($"盾兵 HP {startHp}，对手攻 {full}");
+
+            var p1 = new List<PlannedAction>();
+            Add(p1, defender, CardLibrary.Block, Facing.Up);
+            ActionRoundResolver.Resolve(state, p1, 1);
+            Check("举盾后进入格挡", defender.IsBlocking);
+
+            var p2 = new List<PlannedAction>();
+            Add(p2, defender, CardLibrary.Rest, Facing.Up);
+            Add(p2, attacker, CardLibrary.Attack, Facing.Down);
+            var r2 = ActionRoundResolver.Resolve(state, p2, 2);
+
+            Check("稍息不断格挡：伤害减半而不是全额", defender.Hp == startHp - full / 2);
+            Check("日志里有稍息", r2.Log.Exists(l => l.Contains("稍息")));
+            Check("格挡吃到这一击后才断", !defender.IsBlocking);
+
+            // 2. 稍息占一个行动轮，后面那张牌整体后移
+            var s2 = NewState();
+            var fast = Spawn(s2, 1, Define("fast", "快手", 4, 3, AttackProfile.Melee()), 3, 2, Facing.Down);
+            var slow = Spawn(s2, 2, Define("slow", "慢手", 4, 3, AttackProfile.Melee()), 3, 3, Facing.Up);
+
+            fast.OnBigRoundStart();
+            slow.OnBigRoundStart();
+            fast.OnSmallRoundStart();
+            slow.OnSmallRoundStart();
+
+            var fastPlan = new List<PlannedAction>();
+            Add(fastPlan, fast, CardLibrary.Attack, Facing.Down);
+
+            var slowPlan = new List<PlannedAction>();
+            Add(slowPlan, slow, CardLibrary.Rest, Facing.Down);
+            Add(slowPlan, slow, CardLibrary.Attack, Facing.Up);
+
+            int fastHp0 = fast.Hp;
+            var qa = new Queue<PlannedAction>(fastPlan);
+            var qb = new Queue<PlannedAction>(slowPlan);
+
+            Check("慢手排了 2 张，快手排了 1 张", slowPlan.Count == 2 && fastPlan.Count == 1);
+
+            int round = 1;
+            while (qa.Count > 0 || qb.Count > 0)
+            {
+                var actions = new List<PlannedAction>();
+                if (qa.Count > 0) actions.Add(qa.Dequeue());
+                if (qb.Count > 0) actions.Add(qb.Dequeue());
+
+                ActionRoundResolver.Resolve(s2, actions, round);
+
+                if (round == 1)
+                {
+                    Check("第 1 轮：快手已经打中", slow.Hp < slow.Panel.MaxHp);
+                    Check("第 1 轮：慢手还在稍息，没出手", fast.Hp == fastHp0);
+                }
+
+                round++;
+            }
+
+            Check("第 2 轮：慢手的攻击才落下来", fast.Hp < fastHp0);
+
+            Console.WriteLine();
+            Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
         }
 
         private static Combatant NearestEnemy(BattleState state, Combatant self)

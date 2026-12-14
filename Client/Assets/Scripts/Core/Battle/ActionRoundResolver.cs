@@ -419,6 +419,15 @@ namespace Tianqi.Core.Battle
         private static void ResolveMove(BattleState state, PlannedAction action, RoundResult result)
         {
             var c = action.Actor;
+
+            // 稍息不算行动：不位移、不改朝向，也不结束格挡。
+            // 它占一个行动轮，作用是把后面的牌往后推，用来错开对手的预判
+            if (action.Card.Kind == CardKind.Rest)
+            {
+                result.Log.Add($"{c} 稍息，本行动轮不产生位移");
+                return;
+            }
+
             c.IsBlocking = false; // 自己一旦行动，格挡结束
 
             // 增益类技能：不产生位移，只挂状态或标记
@@ -433,8 +442,8 @@ namespace Tianqi.Core.Battle
                 return;
             }
 
-            // 稍息和增益类消耗牌归在移动档，但不产生位移
-            if (action.Card.Kind == CardKind.Rest || action.Card.Kind == CardKind.Consumable)
+            // 增益类消耗牌归在移动档，但不产生位移
+            if (action.Card.Kind == CardKind.Consumable)
             {
                 result.Log.Add($"{c} 使用{action.Card.Name}，本行动轮不产生位移");
                 return;

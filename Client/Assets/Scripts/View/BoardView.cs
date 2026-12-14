@@ -1280,7 +1280,7 @@ namespace Tianqi.Client
                     return "免伤 + 弹反";
 
                 case CardKind.Rest:
-                    return "结束行动";
+                    return "空过一轮";
 
                 case CardKind.Attack:
                 case CardKind.Skill:
@@ -1419,8 +1419,9 @@ namespace Tianqi.Client
                     break;
 
                 case CardKind.Rest:
-                    lines.Add("本行动轮不产生位移");
-                    lines.Add("速度省着，但牌不会留到下轮");
+                    lines.Add("占一个行动轮，什么都不做");
+                    lines.Add("不位移、不改朝向、不断格挡");
+                    lines.Add("把后面的牌往后推，用来错开对手的预判");
                     break;
 
                 case CardKind.Attack:
