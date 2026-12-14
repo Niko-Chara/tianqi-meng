@@ -19,7 +19,6 @@ namespace Tianqi.Core.Battle
                 Name = "战士",
                 BaseStats = new Stats(4, 3, 3, 0),
                 MoveDistance = 2,
-                MoveCards = 2,
                 BasicAttack = new AttackProfile
                 {
                     Kind = AttackKind.Melee,
