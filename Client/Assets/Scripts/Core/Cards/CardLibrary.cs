@@ -18,7 +18,7 @@ namespace Tianqi.Core.Cards
             Id = "attack",
             Name = "攻击",
             Kind = CardKind.Attack,
-            SpeedCost = 2,
+            SpeedCost = 1,
             SlotPatterns = new[] { SlotMask.S2, SlotMask.S4 },
             UsesFacing = true
         };

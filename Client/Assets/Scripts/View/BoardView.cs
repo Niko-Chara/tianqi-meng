@@ -1,5 +1,6 @@
 using System.Collections;
 using System.Collections.Generic;
+using System.Linq;
 using UnityEngine;
 using Tianqi.Core.Ai;
 using Tianqi.Core.Battle;
@@ -41,6 +42,24 @@ namespace Tianqi.Client
         private int _smallRound = 1;
         private bool _committing;
         private bool _gameOver;
+        private bool _showLog;
+
+        // ------------------------------------------------------------ 准备阶段
+
+        private enum Phase
+        {
+            Setup,
+            Battle
+        }
+
+        private const int TotalPoints = 11;
+
+        private Phase _phase = Phase.Setup;
+        private CharacterDef[] _roster;
+        private int _rosterIndex;
+        private readonly int[] _alloc = new int[4];
+        private int _pointsLeft = TotalPoints;
+        private bool[] _skillPicked = new bool[3];
         private List<PlannedAction> _playerPlan = new List<PlannedAction>();
         private CardDef _pendingCard;
 
@@ -69,6 +88,7 @@ namespace Tianqi.Client
         private GUIStyle _logTitleStyle;
         private GUIStyle _logLineStyle;
         private GUIStyle _floatStyle;
+        private GUIStyle _titleStyle;
 
         private static readonly Color[] UnitColors =
         {
@@ -93,12 +113,78 @@ namespace Tianqi.Client
             _barSprite = MakeSprite();
 
             SetupCamera();
-            SetupState();
-            BuildBoard();
-            BuildUnits();
+
+            _roster = CharacterLibrary.All();
+            _phase = Phase.Setup;
+        }
+
+        /// <summary>准备阶段结束，按选择摆好双方开始对局</summary>
+        private void BuildBattle()
+        {
+            var template = _roster[_rosterIndex];
+
+            _state = new BattleState(new GridMap(Size, Size));
+
+            var playerDef = new CharacterDef
+            {
+                Id = template.Id,
+                Name = template.Name,
+                BaseStats = new Stats(_alloc[0], _alloc[1], _alloc[2], _alloc[3]),
+                MoveDistance = template.MoveDistance,
+                BasicAttack = template.BasicAttack,
+                SkillPool = template.SkillPool
+            };
+
+            _player = new Combatant(1, playerDef)
+            {
+                Pos = new GridPos(1, 5),
+                Facing = Facing.UpRight
+            };
+
+            for (int i = 0; i < template.SkillPool.Length && i < _skillPicked.Length; i++)
+                if (_skillPicked[i]) _player.Skills.Add(template.SkillPool[i]);
+
+            _state.Add(_player);
+
+            var foeTemplate = _roster[(_rosterIndex + 1) % _roster.Length];
+            var foe = new Combatant(2, foeTemplate)
+            {
+                Pos = new GridPos(5, 1),
+                Facing = Facing.DownLeft
+            };
+            if (foeTemplate.SkillPool.Length > 0) foe.Skills.Add(foeTemplate.SkillPool[0]);
+            _state.Add(foe);
+
+            ClearBoard();
 
             foreach (var c in _state.Combatants) c.OnBigRoundStart();
+
+            _bigRound = 1;
+            _smallRound = 1;
+            _gameOver = false;
+            _logLines.Clear();
+            _floats.Clear();
+
+            BuildBoard();
+            BuildUnits();
             BeginSmallRound();
+
+            _phase = Phase.Battle;
+        }
+
+        private void ClearBoard()
+        {
+            for (int i = transform.childCount - 1; i >= 0; i--)
+            {
+                var child = transform.GetChild(i).gameObject;
+                child.SetActive(false); // Destroy 要等帧末，先藏起来避免和新棋盘叠一帧
+                Destroy(child);
+            }
+
+            _unitObjects.Clear();
+            _facingObjects.Clear();
+            _cellRenderers.Clear();
+            _customSprites.Clear();
         }
 
         // ------------------------------------------------------------ 初始化
@@ -118,31 +204,6 @@ namespace Tianqi.Client
             cam.clearFlags = CameraClearFlags.SolidColor;
             cam.backgroundColor = new Color(0.07f, 0.07f, 0.09f);
             cam.transform.position = new Vector3((Size - 1) * 0.5f, (Size - 1) * 0.5f - 0.4f, -10f);
-        }
-
-        private void SetupState()
-        {
-            _state = new BattleState(new GridMap(Size, Size));
-
-            var warrior = CharacterLibrary.Warrior();
-            var archer = CharacterLibrary.Archer();
-
-            _player = Spawn(1, warrior, 1, 5, Facing.UpRight);
-            _player.Skills.Add(warrior.SkillPool[0]); // 重斩
-            _player.Skills.Add(warrior.SkillPool[2]); // 突进
-            _state.Add(_player);
-
-            var foeArcher = CharacterLibrary.Archer();
-            var foe1 = Spawn(2, foeArcher, 5, 1, Facing.DownLeft);
-            foe1.Skills.Add(foeArcher.SkillPool[0]);
-            _state.Add(foe1);
-
-            var foeWarrior = CharacterLibrary.Warrior();
-            var foe2 = Spawn(3, foeWarrior, 1, 1, Facing.DownRight);
-            foe2.Skills.Add(foeWarrior.SkillPool[1]);
-            _state.Add(foe2);
-
-            _state.Add(Spawn(4, CharacterLibrary.Archer(), 5, 5, Facing.UpLeft));
         }
 
         private static Combatant Spawn(int id, CharacterDef def, int x, int y, Facing facing)
@@ -368,7 +429,9 @@ namespace Tianqi.Client
         {
             TickFloats();
 
-            if (_gameOver) return;
+            if (Input.GetKeyDown(KeyCode.Tab)) _showLog = !_showLog;
+
+            if (_phase != Phase.Battle || _gameOver) return;
 
             if (!Input.GetMouseButtonDown(0)) return;
 
@@ -501,16 +564,106 @@ namespace Tianqi.Client
         {
             EnsureStyles();
 
+            if (_phase == Phase.Setup)
+            {
+                DrawSetup();
+                return;
+            }
+
             GUI.Label(new Rect(16, 10, 1200, 26), "天启：梦之乡 · 棋盘原型", _labelStyle);
             GUI.Label(new Rect(16, 36, 1200, 26), _statusLine, _labelStyle);
             GUI.Label(new Rect(16, 62, 1200, 26),
-                $"大回合 {_bigRound} · 小回合 {_smallRound}/5" + (string.IsNullOrEmpty(_hintLine) ? "" : "    " + _hintLine),
+                $"大回合 {_bigRound} · 小回合 {_smallRound}/5" + (string.IsNullOrEmpty(_hintLine) ? "" : "    " + _hintLine) + "    Tab 看结算日志",
                 _labelStyle);
 
             DrawUnitBars();
             DrawFloats();
-            DrawLog();
+            if (_showLog) DrawLog();
             DrawHand();
+        }
+
+        private void DrawSetup()
+        {
+            float cx = Screen.width * 0.5f;
+
+            GUI.Label(new Rect(cx - 200f, 32f, 400f, 34f), "选择角色", _titleStyle);
+
+            for (int i = 0; i < _roster.Length; i++)
+            {
+                var rect = new Rect(cx - 210f + i * 220f, 74f, 200f, 52f);
+                GUI.backgroundColor = i == _rosterIndex
+                    ? new Color(0.92f, 0.76f, 0.40f)
+                    : new Color(0.30f, 0.34f, 0.46f);
+
+                if (GUI.Button(rect, $"{_roster[i].Name}    移动 {_roster[i].MoveDistance} 格", _buttonStyle))
+                {
+                    _rosterIndex = i;
+                    _skillPicked = new bool[3];
+                }
+            }
+
+            GUI.backgroundColor = Color.white;
+
+            GUI.Label(new Rect(cx - 200f, 144f, 400f, 30f), $"加点    剩余 {_pointsLeft} 点", _titleStyle);
+
+            var names = new[] { "力量", "体质", "敏捷", "精神" };
+            for (int i = 0; i < 4; i++)
+            {
+                float y = 182f + i * 42f;
+
+                GUI.Label(new Rect(cx - 190f, y, 100f, 32f), names[i], _labelStyle);
+                GUI.Label(new Rect(cx - 60f, y, 50f, 32f), _alloc[i].ToString(), _labelStyle);
+
+                if (GUI.Button(new Rect(cx + 10f, y, 38f, 30f), "-", _buttonStyle) && _alloc[i] > 0)
+                {
+                    _alloc[i]--;
+                    _pointsLeft++;
+                }
+
+                if (GUI.Button(new Rect(cx + 58f, y, 38f, 30f), "+", _buttonStyle) && _pointsLeft > 0)
+                {
+                    _alloc[i]++;
+                    _pointsLeft--;
+                }
+            }
+
+            var preview = Panel.FromStats(new Stats(_alloc[0], _alloc[1], _alloc[2], _alloc[3]));
+            GUI.Label(new Rect(cx + 120f, 182f, 260f, 120f),
+                $"攻击 {preview.Attack}\n生命 {preview.MaxHp}\n速度 {preview.Speed}", _labelStyle);
+
+            GUI.Label(new Rect(cx - 200f, 356f, 400f, 30f), "选两个技能", _titleStyle);
+
+            var pool = _roster[_rosterIndex].SkillPool;
+            for (int i = 0; i < pool.Length; i++)
+            {
+                var rect = new Rect(cx - 210f + i * 148f, 392f, 138f, 52f);
+                GUI.backgroundColor = _skillPicked[i]
+                    ? new Color(0.40f, 0.72f, 0.52f)
+                    : new Color(0.30f, 0.34f, 0.46f);
+
+                if (GUI.Button(rect, $"{pool[i].Name}\n{pool[i].SpeedCost} 速 · CD {pool[i].Cooldown}", _buttonStyle))
+                {
+                    _skillPicked[i] = !_skillPicked[i];
+                }
+            }
+
+            GUI.backgroundColor = Color.white;
+
+            int picked = _skillPicked.Count(x => x);
+            bool ready = picked == 2 && _pointsLeft == 0;
+
+            GUI.backgroundColor = ready
+                ? new Color(0.42f, 0.74f, 0.50f)
+                : new Color(0.34f, 0.34f, 0.40f);
+
+            var hint = picked < 2 ? "还要选两个技能" : (_pointsLeft > 0 ? $"还有 {_pointsLeft} 点没用" : "开始战斗");
+
+            if (GUI.Button(new Rect(cx - 100f, 476f, 200f, 46f), hint, _buttonStyle) && ready)
+            {
+                BuildBattle();
+            }
+
+            GUI.backgroundColor = Color.white;
         }
 
         private void TickFloats()
@@ -752,6 +905,13 @@ namespace Tianqi.Client
                 fontSize = 20,
                 fontStyle = FontStyle.Bold,
                 alignment = TextAnchor.MiddleCenter
+            };
+
+            _titleStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 19,
+                alignment = TextAnchor.MiddleCenter,
+                normal = { textColor = new Color(0.92f, 0.92f, 0.98f) }
             };
         }
 
