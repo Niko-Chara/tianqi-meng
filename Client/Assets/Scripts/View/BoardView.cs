@@ -1,3 +1,4 @@
+using System.Collections;
 using System.Collections.Generic;
 using UnityEngine;
 using Tianqi.Core.Ai;
@@ -46,11 +47,24 @@ namespace Tianqi.Client
         private readonly List<string> _logLines = new List<string>();
         private const int MaxLogLines = 14;
 
+        /// <summary>飘字：伤害、治疗之类的即时反馈</summary>
+        private readonly List<FloatText> _floats = new List<FloatText>();
+
+        private class FloatText
+        {
+            public Vector3 World;
+            public string Text;
+            public float Life;
+            public float MaxLife;
+            public Color Color;
+        }
+
         private GUIStyle _labelStyle;
         private GUIStyle _unitStyle;
         private GUIStyle _buttonStyle;
         private GUIStyle _logTitleStyle;
         private GUIStyle _logLineStyle;
+        private GUIStyle _floatStyle;
 
         private static readonly Color[] UnitColors =
         {
@@ -285,6 +299,10 @@ namespace Tianqi.Client
                 aiQueues[c.Id] = new Queue<PlannedAction>(plan);
             }
 
+            // 记下结算前的血量，用来生成飘字
+            var hpBefore = new Dictionary<int, int>();
+            foreach (var c in _state.Combatants) hpBefore[c.Id] = c.Hp;
+
             var playerQueue = new Queue<PlannedAction>(_playerPlan);
             int round = 1;
             var summary = new List<string>();
@@ -303,7 +321,33 @@ namespace Tianqi.Client
                 round++;
             }
 
-            SyncUnits();
+            // 血量变化转成飘字
+            foreach (var c in _state.Combatants)
+            {
+                if (!hpBefore.TryGetValue(c.Id, out int before)) continue;
+                int delta = c.Hp - before;
+                if (delta == 0) continue;
+
+                _floats.Add(new FloatText
+                {
+                    World = World(c.Pos) + new Vector3(0f, 0.45f, 0f),
+                    Text = delta.ToString(),
+                    Life = 1.2f,
+                    MaxLife = 1.2f,
+                    Color = delta < 0 ? new Color(1f, 0.42f, 0.38f) : new Color(0.45f, 0.95f, 0.55f)
+                });
+            }
+
+            // 先把非位置的状态更新掉，位置留给协程做过渡
+            var starts = new Dictionary<int, Vector3>();
+            foreach (var c in _state.Combatants)
+            {
+                if (_unitObjects.TryGetValue(c.Id, out var go)) starts[c.Id] = go.transform.position;
+            }
+
+            SyncUnits(false);
+            StartCoroutine(AnimateMove(starts));
+
             _rangeCells.Clear();
 
             _statusLine = summary.Count == 0 ? "这一轮没人动" : string.Join("   ·   ", summary.ToArray());
@@ -337,6 +381,8 @@ namespace Tianqi.Client
 
         private void Update()
         {
+            TickFloats();
+
             if (_gameOver) return;
 
             if (!Input.GetMouseButtonDown(0)) return;
@@ -402,13 +448,13 @@ namespace Tianqi.Client
 
         // ------------------------------------------------------------ 渲染
 
-        private void SyncUnits()
+        private void SyncUnits(bool movePosition = true)
         {
             foreach (var c in _state.Combatants)
             {
                 if (!_unitObjects.TryGetValue(c.Id, out var go)) continue;
 
-                go.transform.position = World(c.Pos);
+                if (movePosition) go.transform.position = World(c.Pos);
 
                 bool custom = _customSprites.Contains(c.Id);
                 go.transform.localScale = Vector3.one * (custom ? 0.92f : (c.Id == PlayerId ? 0.68f : 0.58f));
@@ -442,7 +488,7 @@ namespace Tianqi.Client
                 Directions.ToOffset(c.Facing, out int dx, out int dy);
 
                 // Grid 的 y 向下，Unity 的 y 向上，取负
-                var basePos = World(c.Pos);
+                var basePos = go.transform.position;
                 dirGo.transform.position = basePos + new Vector3(dx * 0.38f, -dy * 0.38f, 0f);
                 dirGo.transform.rotation = Quaternion.Euler(0f, 0f, FacingAngle(c.Facing));
             }
@@ -477,8 +523,65 @@ namespace Tianqi.Client
                 _labelStyle);
 
             DrawUnitBars();
+            DrawFloats();
             DrawLog();
             DrawHand();
+        }
+
+        private void TickFloats()
+        {
+            for (int i = _floats.Count - 1; i >= 0; i--)
+            {
+                var f = _floats[i];
+                f.Life -= Time.deltaTime;
+                f.World += Vector3.up * (Time.deltaTime * 0.85f);
+                if (f.Life <= 0f) _floats.RemoveAt(i);
+            }
+        }
+
+        private void DrawFloats()
+        {
+            var cam = Camera.main;
+            if (cam == null || _floats.Count == 0) return;
+
+            for (int i = 0; i < _floats.Count; i++)
+            {
+                var f = _floats[i];
+                var screen = cam.WorldToScreenPoint(f.World);
+                float alpha = Mathf.Clamp01(f.Life / Mathf.Max(0.01f, f.MaxLife));
+
+                _floatStyle.normal.textColor = new Color(f.Color.r, f.Color.g, f.Color.b, alpha);
+                GUI.Label(new Rect(screen.x - 30f, Screen.height - screen.y, 60f, 24f), f.Text, _floatStyle);
+            }
+        }
+
+        /// <summary>单位位置过渡，避免瞬移</summary>
+        private IEnumerator AnimateMove(Dictionary<int, Vector3> starts)
+        {
+            const float duration = 0.24f;
+            float t = 0f;
+
+            var ends = new Dictionary<int, Vector3>();
+            foreach (var c in _state.Combatants) ends[c.Id] = World(c.Pos);
+
+            while (t < 1f)
+            {
+                t += Time.deltaTime / duration;
+                float k = Mathf.SmoothStep(0f, 1f, Mathf.Clamp01(t));
+
+                foreach (var c in _state.Combatants)
+                {
+                    if (!_unitObjects.TryGetValue(c.Id, out var go)) continue;
+                    if (!starts.TryGetValue(c.Id, out var from)) continue;
+                    if (!ends.TryGetValue(c.Id, out var to)) continue;
+
+                    go.transform.position = Vector3.Lerp(from, to, k);
+                }
+
+                yield return null;
+            }
+
+            SyncUnits();
         }
 
         private void DrawLog()
@@ -592,6 +695,13 @@ namespace Tianqi.Client
                 fontSize = 12,
                 clipping = TextClipping.Clip,
                 normal = { textColor = new Color(0.82f, 0.82f, 0.90f) }
+            };
+
+            _floatStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 20,
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter
             };
         }
 
