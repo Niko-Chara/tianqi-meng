@@ -47,6 +47,9 @@ namespace Tianqi.ConsoleApp
                 case "consume":
                     RunConsume();
                     break;
+                case "play":
+                    Interactive.Run();
+                    break;
                 default:
                     RunDuel();
                     break;
