@@ -1,0 +1,26 @@
+using Tianqi.Core.Cards;
+using Tianqi.Core.Grid;
+
+namespace Tianqi.Core.Battle
+{
+    /// <summary>预付款的一个动作。小回合开始前先锁好，逐行动轮揭示</summary>
+    public sealed class PlannedAction
+    {
+        public Combatant Actor;
+        public CardDef Card;
+
+        /// <summary>打牌时给的朝向</summary>
+        public Facing Facing = Facing.Up;
+
+        /// <summary>指定格子的攻击用，比如法师</summary>
+        public GridPos TargetCell = GridPos.Invalid;
+
+        public ActionPriority Priority = ActionPriority.Attack;
+
+        /// <summary>弹反产生的额外动作，不占正常排程</summary>
+        public bool IsExtra;
+
+        public override string ToString()
+            => $"{Actor} -> {Card?.Name} [{Priority}] 朝向 {Facing}";
+    }
+}

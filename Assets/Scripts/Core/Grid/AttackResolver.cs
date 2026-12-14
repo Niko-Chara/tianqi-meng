@@ -1,0 +1,101 @@
+using System.Collections.Generic;
+using Tianqi.Core.Battle;
+
+namespace Tianqi.Core.Grid
+{
+    /// <summary>攻击形状结算。只管「覆盖哪些格」和「每格的方向标签」</summary>
+    public static class AttackResolver
+    {
+        /// <summary>从源头指向目标格的位移，拆成基方向标签</summary>
+        public static DirTag TagsFromOrigin(GridPos origin, GridPos target)
+        {
+            DirTag tags = DirTag.None;
+            if (target.X > origin.X) tags |= DirTag.Right;
+            else if (target.X < origin.X) tags |= DirTag.Left;
+            if (target.Y > origin.Y) tags |= DirTag.Down;
+            else if (target.Y < origin.Y) tags |= DirTag.Up;
+            return tags;
+        }
+
+        /// <summary>把形状铺成实际格子。出界的格直接丢弃</summary>
+        public static List<GridPos> ResolveShape(GridPos origin, Facing facing, AttackProfile profile, GridMap map)
+        {
+            var cells = new List<GridPos>();
+            if (profile == null) return cells;
+
+            switch (profile.Shape)
+            {
+                case ShapeKind.Forward:
+                {
+                    Directions.ToOffset(facing, out int dx, out int dy);
+                    for (int i = 1; i <= profile.Distance; i++)
+                    {
+                        var pos = origin.Offset(dx * i, dy * i);
+                        if (!map.InBounds(pos)) break;
+                        cells.Add(pos);
+                    }
+                    break;
+                }
+
+                case ShapeKind.Around:
+                {
+                    int r = profile.Distance;
+                    for (int oy = -r; oy <= r; oy++)
+                    {
+                        for (int ox = -r; ox <= r; ox++)
+                        {
+                            if (ox == 0 && oy == 0) continue;
+                            var pos = origin.Offset(ox, oy);
+                            if (map.InBounds(pos)) cells.Add(pos);
+                        }
+                    }
+                    break;
+                }
+
+                case ShapeKind.Custom:
+                {
+                    if (profile.Pattern == null) break;
+                    // 自定义坐标表以「朝向为上」定义，按朝向旋转。
+                    // 斜向朝向的旋转后续再补，先只支持正交四向
+                    int quarter = QuarterFromFacing(facing);
+                    foreach (var rel in profile.Pattern)
+                    {
+                        var rotated = RotateQuarter(rel, quarter);
+                        var pos = origin.Offset(rotated.X, rotated.Y);
+                        if (map.InBounds(pos)) cells.Add(pos);
+                    }
+                    break;
+                }
+            }
+
+            return cells;
+        }
+
+        /// <summary>朝向换算成顺时针 90° 的倍数</summary>
+        private static int QuarterFromFacing(Facing facing)
+        {
+            switch (facing)
+            {
+                case Facing.Up: return 0;
+                case Facing.Right: return 1;
+                case Facing.Down: return 2;
+                case Facing.Left: return 3;
+                default: return 0;
+            }
+        }
+
+        /// <summary>绕原点顺时针旋转 90° 的倍数</summary>
+        private static GridPos RotateQuarter(GridPos p, int quarter)
+        {
+            int x = p.X, y = p.Y;
+            for (int i = 0; i < quarter; i++)
+            {
+                int nx = -y;
+                int ny = x;
+                x = nx;
+                y = ny;
+            }
+            return new GridPos(x, y);
+        }
+    }
+}

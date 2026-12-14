@@ -1,0 +1,51 @@
+using System;
+using Tianqi.Core.Battle;
+
+namespace Tianqi.Core.Cards
+{
+    /// <summary>四个槽位，一张牌可以占其中若干格</summary>
+    [Flags]
+    public enum SlotMask
+    {
+        None = 0,
+        S1 = 1 << 0,
+        S2 = 1 << 1,
+        S3 = 1 << 2,
+        S4 = 1 << 3
+    }
+
+    public enum CardKind
+    {
+        Move = 0,
+        Attack = 1,
+        Block = 2,
+        Rest = 3,
+        Skill = 4,
+        Consumable = 5
+    }
+
+    /// <summary>卡牌定义。攻击的伤害、范围、类型不在这里，挂在角色身上</summary>
+    public sealed class CardDef
+    {
+        public string Id;
+        public string Name;
+        public CardKind Kind;
+
+        /// <summary>速度消耗</summary>
+        public int SpeedCost;
+
+        /// <summary>可选占位组合，按顺序尝试。空数组表示不占槽</summary>
+        public SlotMask[] SlotPatterns = Array.Empty<SlotMask>();
+
+        /// <summary>打出时是否要指定朝向</summary>
+        public bool UsesFacing;
+
+        /// <summary>是否占一个行动轮</summary>
+        public bool TakesActionRound = true;
+
+        /// <summary>技能牌可自带攻击数据，null 表示走角色那套</summary>
+        public AttackProfile OwnAttack;
+
+        public override string ToString() => $"{Name}({Kind},{SpeedCost}速)";
+    }
+}
