@@ -12,6 +12,9 @@ namespace Tianqi.Core.Battle
     {
         public readonly BattleState State;
 
+        /// <summary>整局的输入记录，按行动轮追加</summary>
+        public readonly List<RoundRecord> History = new List<RoundRecord>();
+
         private readonly Action<string> _log;
 
         public BattleRunner(BattleState state, Action<string> log)
@@ -59,6 +62,8 @@ namespace Tianqi.Core.Battle
                 {
                     State.ActionRound = round;
                     _log($"--- 行动轮 {round}（额外） ---");
+                    RecordRound(round, pending);
+
                     var extra = ActionRoundResolver.Resolve(State, pending, round);
                     foreach (var line in extra.Log) _log("  " + line);
 
@@ -90,6 +95,8 @@ namespace Tianqi.Core.Battle
                 if (actions.Count == 0) break;
 
                 _log($"--- 行动轮 {round} ---");
+                RecordRound(round, actions);
+
                 var result = ActionRoundResolver.Resolve(State, actions, round);
                 foreach (var line in result.Log) _log("  " + line);
 
@@ -100,6 +107,18 @@ namespace Tianqi.Core.Battle
 
                 round++;
             }
+        }
+
+        private void RecordRound(int actionRound, List<PlannedAction> actions)
+        {
+            var rec = new RoundRecord
+            {
+                BigRound = State.BigRound,
+                SmallRound = State.SmallRound,
+                ActionRound = actionRound
+            };
+            rec.Actions.AddRange(actions);
+            History.Add(rec);
         }
     }
 }

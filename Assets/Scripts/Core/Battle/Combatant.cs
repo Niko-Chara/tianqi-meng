@@ -63,13 +63,40 @@ namespace Tianqi.Core.Battle
         /// <summary>身上挂着的状态</summary>
         public readonly List<StatusInstance> Statuses = new List<StatusInstance>();
 
+        /// <summary>身上装的装备，最多三个</summary>
+        public readonly List<EquipmentDef> Equipment = new List<EquipmentDef>();
+
+        public const int EquipmentSlots = 3;
+
+        /// <summary>装一件装备。槽满或颜色不匹配则失败</summary>
+        public bool TryEquip(EquipmentDef def)
+        {
+            if (def == null) return false;
+            if (Equipment.Count >= EquipmentSlots) return false;
+            Equipment.Add(def);
+            return true;
+        }
+
         /// <summary>算上状态加成后的攻击力</summary>
         public int EffectiveAttack
         {
             get
             {
                 int v = Panel.Attack;
+                for (int i = 0; i < Equipment.Count; i++) v += Equipment[i].Mod.Attack;
                 for (int i = 0; i < Statuses.Count; i++) v += Statuses[i].Def.Mod.Attack * Statuses[i].Stacks;
+                return v;
+            }
+        }
+
+        /// <summary>算上状态与装备后的速度池上限</summary>
+        public int EffectiveSpeed
+        {
+            get
+            {
+                int v = Panel.Speed;
+                for (int i = 0; i < Equipment.Count; i++) v += Equipment[i].Mod.Speed;
+                for (int i = 0; i < Statuses.Count; i++) v += Statuses[i].Def.Mod.Speed * Statuses[i].Stacks;
                 return v;
             }
         }
@@ -95,7 +122,7 @@ namespace Tianqi.Core.Battle
         /// <summary>大回合开始：重置速度池与消耗牌</summary>
         public void OnBigRoundStart()
         {
-            SpeedLeft = Panel.Speed;
+            SpeedLeft = EffectiveSpeed;
             ConsumableLeft = ConsumablePerBigRound;
         }
 

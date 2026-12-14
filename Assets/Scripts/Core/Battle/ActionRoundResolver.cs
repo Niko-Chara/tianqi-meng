@@ -59,6 +59,15 @@ namespace Tianqi.Core.Battle
         {
             var result = new RoundResult();
 
+            // 行动轮开始时的存活快照。攻击档按这个判定，
+            // 保证同轮互殴不会因为结算顺序让后死的人少打一刀
+            var aliveAtStart = new HashSet<int>();
+            for (int i = 0; i < state.Combatants.Count; i++)
+            {
+                var c = state.Combatants[i];
+                if (c.Alive) aliveAtStart.Add(c.Id);
+            }
+
             var sorted = actions
                 .Where(a => a != null && a.Actor != null && a.Card != null)
                 .OrderBy(a => (int)a.Priority)
@@ -69,7 +78,14 @@ namespace Tianqi.Core.Battle
 
             foreach (var action in sorted)
             {
-                if (!action.Actor.Alive) continue;
+                bool isAttackPhase = action.Priority == ActionPriority.Attack
+                    || action.Priority == ActionPriority.TriggeredAttack;
+
+                bool alive = isAttackPhase
+                    ? aliveAtStart.Contains(action.Actor.Id)
+                    : action.Actor.Alive;
+
+                if (!alive) continue;
 
                 switch (action.Priority)
                 {

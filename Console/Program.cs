@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.IO;
 using System.Linq;
 using System.Text;
 using Tianqi.Core.Battle;
@@ -52,6 +53,15 @@ namespace Tianqi.ConsoleApp
                     break;
                 case "buff":
                     RunBuff();
+                    break;
+                case "four":
+                    RunFourWay();
+                    break;
+                case "replay":
+                    RunReplay();
+                    break;
+                case "html":
+                    RunHtmlReport();
                     break;
                 default:
                     RunDuel();
@@ -398,6 +408,175 @@ namespace Tianqi.ConsoleApp
             }, 1);
 
             Summary(state, a, b);
+        }
+
+        private static Combatant[] BuildFourWay(BattleState state)
+        {
+            var swordsman = Define("sw1", "剑士A", 4, 3, AttackProfile.Melee());
+            var archer = Define("arc1", "弓手A", 2, 4, AttackProfile.Line(3));
+            var brawler = Define("sw2", "剑士B", 4, 3, AttackProfile.Melee());
+            var archer2 = Define("arc2", "弓手B", 2, 4, AttackProfile.Line(3));
+
+            return new[]
+            {
+                Spawn(state, 1, swordsman, 1, 1, Facing.DownRight),
+                Spawn(state, 2, archer, 5, 1, Facing.DownLeft),
+                Spawn(state, 3, brawler, 1, 5, Facing.UpRight),
+                Spawn(state, 4, archer2, 5, 5, Facing.UpLeft)
+            };
+        }
+
+        /// <summary>四人混战压测：多方同时结算、攻击桶两两配对</summary>
+        private static void RunFourWay()
+        {
+            var state = NewState();
+            var units = BuildFourWay(state);
+
+            Banner(state);
+
+            var runner = new BattleRunner(state, Console.WriteLine);
+            while (!state.IsOver && state.BigRound <= 4)
+            {
+                runner.RunBigRound((unit, sr) =>
+                {
+                    var target = NearestEnemy(state, unit);
+                    return target == null ? new List<PlannedAction>() : SimpleAi.Plan(state, unit, target);
+                });
+            }
+
+            Summary(state, units);
+        }
+
+        /// <summary>验证回放：同一份输入记录重跑，结果必须一致</summary>
+        private static void RunReplay()
+        {
+            var state = NewState();
+            var units = BuildFourWay(state);
+
+            var runner = new BattleRunner(state, _ => { });
+            while (!state.IsOver && state.BigRound <= 4)
+            {
+                runner.RunBigRound((unit, sr) =>
+                {
+                    var target = NearestEnemy(state, unit);
+                    return target == null ? new List<PlannedAction>() : SimpleAi.Plan(state, unit, target);
+                });
+            }
+
+            var original = units.Select(u => u.Hp).ToArray();
+            Console.WriteLine($"原局：{string.Join("  ", units.Select(u => $"{u.Def.Name} {u.Hp}"))}");
+            Console.WriteLine($"记录行动轮数 {runner.History.Count}");
+
+            var replayState = NewState();
+            var replayUnits = BuildFourWay(replayState);
+            var replayLog = new List<string>();
+            BattleReplayer.Replay(runner.History, replayState, replayLog.Add);
+
+            Console.WriteLine($"重放：{string.Join("  ", replayUnits.Select(u => $"{u.Def.Name} {u.Hp}"))}");
+            Console.WriteLine($"重放日志 {replayLog.Count} 行");
+
+            bool same = true;
+            for (int i = 0; i < original.Length; i++)
+                if (original[i] != replayUnits[i].Hp) same = false;
+
+            Console.WriteLine(same ? "一致" : "不一致，回放有非确定性");
+        }
+
+        /// <summary>跑一局并生成 HTML 报告，浏览器直接打开看</summary>
+        private static void RunHtmlReport()
+        {
+            var state = NewState();
+            var units = BuildFourWay(state);
+
+            var log = new List<string>();
+            var runner = new BattleRunner(state, log.Add);
+
+            while (!state.IsOver && state.BigRound <= 3)
+            {
+                runner.RunBigRound((unit, sr) =>
+                {
+                    var target = NearestEnemy(state, unit);
+                    return target == null ? new List<PlannedAction>() : SimpleAi.Plan(state, unit, target);
+                });
+            }
+
+            var html = BuildHtml(state, units, log);
+            var dir = @"E:\TianqiMeng\build";
+            Directory.CreateDirectory(dir);
+            var path = Path.Combine(dir, "battle.html");
+            File.WriteAllText(path, html, Encoding.UTF8);
+
+            Console.WriteLine($"对局结束，报告已生成：{path}");
+            Console.WriteLine("浏览器打开就能看");
+        }
+
+        private static string BuildHtml(BattleState state, Combatant[] units, List<string> log)
+        {
+            var sb = new StringBuilder();
+
+            sb.AppendLine("<!DOCTYPE html><html lang='zh-CN'><head><meta charset='utf-8'>");
+            sb.AppendLine("<title>天启：梦之乡 · 对局记录</title>");
+            sb.AppendLine("<style>");
+            sb.AppendLine("body{background:#15151b;color:#d8d8e0;font-family:system-ui,'Microsoft YaHei',sans-serif;padding:28px;max-width:900px;margin:0 auto}");
+            sb.AppendLine("h1{font-size:22px;font-weight:600;margin-bottom:4px}");
+            sb.AppendLine("h2{font-size:15px;font-weight:500;color:#9a9aab;margin-top:28px}");
+            sb.AppendLine(".map{display:grid;grid-template-columns:repeat(7,52px);gap:3px;margin:18px 0}");
+            sb.AppendLine(".cell{width:52px;height:52px;background:#22222b;border-radius:6px;display:flex;align-items:center;justify-content:center;font-size:12px;color:#b8b8c8}");
+            sb.AppendLine(".u1{background:#33415c}.u2{background:#5c3341}.u3{background:#335c46}.u4{background:#5c5633}");
+            sb.AppendLine(".dead{opacity:.35;text-decoration:line-through}");
+            sb.AppendLine(".units{display:flex;gap:18px;flex-wrap:wrap;font-size:13px;margin-top:8px}");
+            sb.AppendLine(".log{white-space:pre-wrap;font-family:Consolas,monospace;font-size:13px;line-height:1.7;background:#1c1c24;padding:16px;border-radius:8px;border:1px solid #2a2a35}");
+            sb.AppendLine("</style></head><body>");
+            sb.AppendLine("<h1>天启：梦之乡 · 对局记录</h1>");
+            sb.AppendLine($"<div style='color:#7a7a8a;font-size:13px'>大回合 {state.BigRound} 结束时状态</div>");
+
+            sb.AppendLine("<div class='map'>");
+            for (int y = 0; y < state.Map.Height; y++)
+            {
+                for (int x = 0; x < state.Map.Width; x++)
+                {
+                    var p = new GridPos(x, y);
+                    Combatant occ = null;
+                    foreach (var u in units)
+                        if (u.Pos == p) occ = u;
+
+                    if (occ == null)
+                        sb.AppendLine("<div class='cell'></div>");
+                    else
+                        sb.AppendLine($"<div class='cell u{occ.Id}{(occ.Alive ? "" : " dead")}'>{occ.Def.Name}</div>");
+                }
+            }
+            sb.AppendLine("</div>");
+
+            sb.AppendLine("<div class='units'>");
+            foreach (var u in units)
+                sb.AppendLine($"<div>{u.Def.Name} · HP {u.Hp}/{u.Panel.MaxHp} · 攻击 {u.EffectiveAttack} · 位置 {u.Pos}</div>");
+            sb.AppendLine("</div>");
+
+            sb.AppendLine("<h2>逐轮日志</h2><div class='log'>");
+            sb.AppendLine(System.Net.WebUtility.HtmlEncode(string.Join("\n", log)));
+            sb.AppendLine("</div></body></html>");
+
+            return sb.ToString();
+        }
+
+        private static Combatant NearestEnemy(BattleState state, Combatant self)
+        {
+            Combatant best = null;
+            int bestD = int.MaxValue;
+
+            foreach (var other in state.Combatants)
+            {
+                if (!other.Alive || other.Id == self.Id) continue;
+                int d = self.Pos.ChebyshevDistance(other.Pos);
+                if (d < bestD)
+                {
+                    bestD = d;
+                    best = other;
+                }
+            }
+
+            return best;
         }
 
         private static IList<PlannedAction> PlanBoth(Combatant c, Facing first, Facing second)
