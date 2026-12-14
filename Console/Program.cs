@@ -63,6 +63,12 @@ namespace Tianqi.ConsoleApp
                 case "html":
                     RunHtmlReport();
                     break;
+                case "terrain":
+                    RunTerrain();
+                    break;
+                case "full":
+                    RunFull();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -558,6 +564,111 @@ namespace Tianqi.ConsoleApp
             sb.AppendLine("</div></body></html>");
 
             return sb.ToString();
+        }
+
+        /// <summary>地形障碍：挡移动、挡弹道</summary>
+        private static void RunTerrain()
+        {
+            var state = NewState();
+            state.Map.SetBlocked(new GridPos(3, 4), true);
+            state.Map.SetBlocked(new GridPos(3, 3), true);
+
+            var shooterDef = Define("shooter", "射手", 2, 4, AttackProfile.Line(4));
+            var dummyDef = Define("dummy", "靶子", 1, 1, AttackProfile.Melee());
+
+            var shooter = Spawn(state, 1, shooterDef, 3, 5, Facing.Up);
+            var dummy = Spawn(state, 2, dummyDef, 3, 1, Facing.Down);
+
+            Banner(state);
+            Console.WriteLine("墙在 (3,4) 和 (3,3)");
+
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) =>
+            {
+                var list = new List<PlannedAction>();
+                if (c.Id != 1) return list;
+                Add(list, c, CardLibrary.Attack, Facing.Up);
+                Add(list, c, CardLibrary.Move, Facing.Up);
+                return list;
+            }, 1);
+
+            Summary(state, shooter, dummy);
+        }
+
+        /// <summary>完整角色：技能 + 装备 + 消耗牌一起上场</summary>
+        private static void RunFull()
+        {
+            var state = NewState();
+
+            var pierce = new CardDef
+            {
+                Id = "pierce",
+                Name = "穿刺",
+                Kind = CardKind.Skill,
+                SpeedCost = 2,
+                SlotPatterns = new[] { SlotMask.S2, SlotMask.S4 },
+                UsesFacing = true,
+                Cooldown = 2,
+                OwnAttack = new AttackProfile
+                {
+                    Kind = AttackKind.Melee,
+                    Shape = ShapeKind.Forward,
+                    Distance = 3,
+                    Hit = HitPolicy.First
+                }
+            };
+
+            var tonic = new CardDef
+            {
+                Id = "tonic",
+                Name = "补剂",
+                Kind = CardKind.Consumable,
+                SpeedCost = 1,
+                SlotPatterns = new SlotMask[0],
+                UsesFacing = false
+            };
+
+            var blade = new EquipmentDef
+            {
+                Id = "blade",
+                Name = "利刃",
+                Color = SlotColor.Black,
+                Mod = new StatMod { Attack = 2, DamageTakenPercent = 100 }
+            };
+
+            var plate = new EquipmentDef
+            {
+                Id = "plate",
+                Name = "铁甲",
+                Color = SlotColor.Gray,
+                Mod = new StatMod { Speed = -2, DamageTakenPercent = 100 }
+            };
+
+            var heroDef = Define("hero", "剑士", 4, 3, AttackProfile.Melee());
+            var hero = Spawn(state, 1, heroDef, 3, 5, Facing.Up);
+            hero.Skills.Add(pierce);
+            hero.TryEquip(blade);
+            hero.ConsumableCard = tonic;
+
+            var foeDef = Define("foe", "弓手", 2, 4, AttackProfile.Line(3));
+            var foe = Spawn(state, 2, foeDef, 3, 1, Facing.Down);
+            foe.TryEquip(plate);
+
+            Console.WriteLine($"剑士带利刃，攻击 {hero.Panel.Attack} -> {hero.EffectiveAttack}");
+            Console.WriteLine($"弓手带铁甲，速度 {foe.Panel.Speed} -> {foe.EffectiveSpeed}");
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) =>
+            {
+                var list = new List<PlannedAction>();
+                if (c.Id == 2) return SimpleAi.Plan(state, c, hero);
+
+                if (c.Hand.Contains(pierce)) Add(list, c, pierce, Facing.Up);
+                else Add(list, c, CardLibrary.Move, Facing.Up);
+
+                return list;
+            }, 2);
+
+            Summary(state, hero, foe);
         }
 
         private static Combatant NearestEnemy(BattleState state, Combatant self)

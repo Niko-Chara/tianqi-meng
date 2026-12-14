@@ -46,7 +46,7 @@ namespace Tianqi.Core.Grid
                         for (int ox = -r; ox <= r; ox++)
                         {
                             var pos = origin.Offset(ox, oy);
-                            if (map.InBounds(pos)) cells.Add(pos);
+                            if (map.InBounds(pos) && !map.IsBlocked(pos)) cells.Add(pos);
                         }
                     }
                     break;
@@ -62,7 +62,7 @@ namespace Tianqi.Core.Grid
                     {
                         var rotated = RotateQuarter(rel, quarter);
                         var pos = origin.Offset(rotated.X, rotated.Y);
-                        if (map.InBounds(pos)) cells.Add(pos);
+                        if (map.InBounds(pos) && !map.IsBlocked(pos)) cells.Add(pos);
                     }
                     break;
                 }
