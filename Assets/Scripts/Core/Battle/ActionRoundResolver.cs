@@ -371,6 +371,13 @@ namespace Tianqi.Core.Battle
             var c = action.Actor;
             c.IsBlocking = false; // 自己一旦行动，格挡结束
 
+            // 稍息和增益类消耗牌归在移动档，但不产生位移
+            if (action.Card.Kind == CardKind.Rest || action.Card.Kind == CardKind.Consumable)
+            {
+                result.Log.Add($"{c} 使用{action.Card.Name}，本行动轮不产生位移");
+                return;
+            }
+
             Directions.ToOffset(action.Facing, out int dx, out int dy);
             var dst = c.Pos.Offset(dx, dy);
 

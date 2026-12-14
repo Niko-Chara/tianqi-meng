@@ -1,5 +1,6 @@
 using System;
 using System.Collections.Generic;
+using System.Linq;
 using System.Text;
 using Tianqi.Core.Battle;
 using Tianqi.Core.Cards;
@@ -39,6 +40,12 @@ namespace Tianqi.ConsoleApp
                     break;
                 case "trap":
                     RunTrap();
+                    break;
+                case "skill":
+                    RunSkill();
+                    break;
+                case "consume":
+                    RunConsume();
                     break;
                 default:
                     RunDuel();
@@ -250,6 +257,96 @@ namespace Tianqi.ConsoleApp
             Summary(state, trapper, walker);
         }
 
+        /// <summary>验证技能 CD 周期：2 回合 CD 的技能应该在第 1、4 小回合可用</summary>
+        private static void RunSkill()
+        {
+            var state = NewState();
+
+            var skill = new CardDef
+            {
+                Id = "pierce",
+                Name = "穿刺",
+                Kind = CardKind.Skill,
+                SpeedCost = 2,
+                SlotPatterns = new[] { SlotMask.S2, SlotMask.S4 },
+                UsesFacing = true,
+                Cooldown = 2,
+                OwnAttack = new AttackProfile
+                {
+                    Kind = AttackKind.Melee,
+                    Shape = ShapeKind.Forward,
+                    Distance = 3,
+                    Hit = HitPolicy.First
+                }
+            };
+
+            var heroDef = Define("hero", "剑士(穿刺CD2)", 4, 3, AttackProfile.Melee());
+            var hero = Spawn(state, 1, heroDef, 3, 5, Facing.Up);
+            hero.Skills.Add(skill);
+
+            var dummyDef = Define("dummy", "靶子", 1, 1, AttackProfile.Melee());
+            var dummy = Spawn(state, 2, dummyDef, 3, 2, Facing.Down);
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) =>
+            {
+                var list = new List<PlannedAction>();
+                if (c.Id != 1) return list;
+
+                Console.WriteLine($"  [小回合 {sr}] 手牌: {string.Join(" ", c.Hand.Select(x => x.Name))}");
+
+                if (c.Hand.Contains(skill)) Add(list, c, skill, Facing.Up);
+                else Add(list, c, CardLibrary.Attack, Facing.Up);
+
+                return list;
+            }, 5);
+
+            Summary(state, hero, dummy);
+        }
+
+        /// <summary>验证消耗牌的库存与补牌：总共 3 张，手上最多 2 张</summary>
+        private static void RunConsume()
+        {
+            var state = NewState();
+
+            var tonic = new CardDef
+            {
+                Id = "tonic",
+                Name = "补剂",
+                Kind = CardKind.Consumable,
+                SpeedCost = 1,
+                SlotPatterns = new SlotMask[0],
+                UsesFacing = false
+            };
+
+            var heroDef = Define("hero", "战士", 4, 3, AttackProfile.Melee());
+            var hero = Spawn(state, 1, heroDef, 3, 5, Facing.Up);
+            hero.ConsumableCard = tonic;
+
+            var dummyDef = Define("dummy", "靶子", 1, 1, AttackProfile.Melee());
+            var dummy = Spawn(state, 2, dummyDef, 3, 1, Facing.Down);
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) =>
+            {
+                var list = new List<PlannedAction>();
+                if (c.Id != 1) return list;
+
+                int inHand = c.Hand.Count(x => x == tonic);
+                Console.WriteLine($"  [小回合 {sr}] 手上补剂 {inHand} 张，本大回合余量 {c.ConsumableLeft}");
+
+                if (inHand > 0)
+                {
+                    Add(list, c, tonic, Facing.Up);
+                    // 第一小回合故意用两张
+                    if (sr == 1 && c.Hand.Count(x => x == tonic) > 0) Add(list, c, tonic, Facing.Up);
+                }
+                return list;
+            }, 5);
+
+            Summary(state, hero, dummy);
+        }
+
         private static IList<PlannedAction> PlanBoth(Combatant c, Facing first, Facing second)
         {
             var list = new List<PlannedAction>();
@@ -326,9 +423,17 @@ namespace Tianqi.ConsoleApp
         private static void Add(List<PlannedAction> list, Combatant c, CardDef card, Facing facing)
         {
             if (!c.CanPaySpeed(card.SpeedCost)) return;
-            if (!c.TryReserveSlots(card, out _)) return;
+            if (!c.TakeFromHand(card)) return; // 手上没有这张就打不出
+
+            if (!c.TryReserveSlots(card, out _))
+            {
+                c.Hand.Add(card); // 槽位不够，牌还回去
+                return;
+            }
 
             c.SpeedLeft -= card.SpeedCost;
+            c.PutOnCooldown(card);
+
             list.Add(new PlannedAction
             {
                 Actor = c,
@@ -338,15 +443,6 @@ namespace Tianqi.ConsoleApp
             });
         }
 
-        private static ActionPriority PriorityOf(CardDef card)
-        {
-            switch (card.Kind)
-            {
-                case CardKind.Move: return ActionPriority.Move;
-                case CardKind.Block: return ActionPriority.Block;
-                case CardKind.Attack: return ActionPriority.Attack;
-                default: return ActionPriority.Move;
-            }
-        }
+        private static ActionPriority PriorityOf(CardDef card) => CardPriority.Of(card);
     }
 }

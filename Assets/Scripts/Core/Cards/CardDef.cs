@@ -41,6 +41,9 @@ namespace Tianqi.Core.Cards
         /// <summary>打出时是否要指定朝向</summary>
         public bool UsesFacing;
 
+        /// <summary>冷却小回合数。0 表示无 CD</summary>
+        public int Cooldown;
+
         /// <summary>是否占一个行动轮</summary>
         public bool TakesActionRound = true;
 

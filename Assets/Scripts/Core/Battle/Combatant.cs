@@ -1,3 +1,4 @@
+using System.Collections.Generic;
 using Tianqi.Core.Cards;
 using Tianqi.Core.Grid;
 
@@ -44,18 +45,80 @@ namespace Tianqi.Core.Battle
             SpeedLeft = Panel.Speed;
         }
 
-        /// <summary>大回合开始：重置速度池</summary>
+        /// <summary>本小回合的手牌，每小回合开刷满</summary>
+        public readonly List<CardDef> Hand = new List<CardDef>();
+
+        /// <summary>开局选好的两个技能</summary>
+        public readonly List<CardDef> Skills = new List<CardDef>();
+
+        /// <summary>技能冷却，key 是技能 Id</summary>
+        public readonly Dictionary<string, int> Cooldowns = new Dictionary<string, int>();
+
+        /// <summary>自选的消耗牌，null 表示这个角色没带</summary>
+        public CardDef ConsumableCard;
+
+        /// <summary>本大回合还剩几张消耗牌可用</summary>
+        public int ConsumableLeft = 3;
+
+        /// <summary>每大回合的消耗牌总数</summary>
+        public int ConsumablePerBigRound = 3;
+
+        /// <summary>手上同时最多几张消耗牌</summary>
+        public int MaxConsumablesInHand = 2;
+
+        /// <summary>大回合开始：重置速度池与消耗牌</summary>
         public void OnBigRoundStart()
         {
             SpeedLeft = Panel.Speed;
+            ConsumableLeft = ConsumablePerBigRound;
         }
 
-        /// <summary>小回合开始：清空槽位，格挡不跨小回合</summary>
+        /// <summary>小回合开始：清槽位、断格挡、补手牌</summary>
         public void OnSmallRoundStart()
         {
             UsedSlots = SlotMask.None;
             IsBlocking = false;
             BlockCastRound = -1;
+            RefillHand();
+        }
+
+        private void RefillHand()
+        {
+            Hand.Clear();
+            Hand.Add(CardLibrary.Attack);
+            Hand.Add(CardLibrary.Attack);
+            Hand.Add(CardLibrary.Block);
+            Hand.Add(CardLibrary.Move);
+            Hand.Add(CardLibrary.Rest);
+
+            // 技能：CD 归零才进手，否则这轮扣一格
+            for (int i = 0; i < Skills.Count; i++)
+            {
+                var skill = Skills[i];
+                Cooldowns.TryGetValue(skill.Id, out int cd);
+                if (cd <= 0) Hand.Add(skill);
+                else Cooldowns[skill.Id] = cd - 1;
+            }
+
+            // 消耗牌：手上补到上限，受本大回合余量限制
+            if (ConsumableCard != null)
+            {
+                int n = ConsumableLeft < MaxConsumablesInHand ? ConsumableLeft : MaxConsumablesInHand;
+                for (int i = 0; i < n; i++) Hand.Add(ConsumableCard);
+            }
+        }
+
+        /// <summary>打出后进冷却</summary>
+        public void PutOnCooldown(CardDef card)
+        {
+            if (card.Cooldown > 0) Cooldowns[card.Id] = card.Cooldown;
+        }
+
+        public bool TakeFromHand(CardDef card)
+        {
+            if (!Hand.Remove(card)) return false;
+            if (card.Kind == CardKind.Consumable && ConsumableLeft > 0) ConsumableLeft--;
+            return true;
         }
 
         /// <summary>尝试占槽。成功返回占用的槽位</summary>
