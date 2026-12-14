@@ -38,9 +38,15 @@ namespace Tianqi.Client
         private List<PlannedAction> _playerPlan = new List<PlannedAction>();
         private CardDef _pendingCard;
 
+        /// <summary>最近的结算记录，右上角滚动显示</summary>
+        private readonly List<string> _logLines = new List<string>();
+        private const int MaxLogLines = 14;
+
         private GUIStyle _labelStyle;
         private GUIStyle _unitStyle;
         private GUIStyle _buttonStyle;
+        private GUIStyle _logTitleStyle;
+        private GUIStyle _logLineStyle;
 
         private static readonly Color[] UnitColors =
         {
@@ -101,11 +107,36 @@ namespace Tianqi.Client
             var archer2 = MakeChar("archer2", "弓手B", 2, 4, AttackProfile.Line(3));
 
             _player = Spawn(1, swordsman, 1, 1, Facing.DownRight);
+            _player.Skills.Add(MakePierce());
             _state.Add(_player);
-            _state.Add(Spawn(2, archer, 5, 1, Facing.DownLeft));
+
+            var foe2 = Spawn(2, archer, 5, 1, Facing.DownLeft);
+            foe2.Skills.Add(MakePierce());
+            _state.Add(foe2);
+
             _state.Add(Spawn(3, brawler, 1, 5, Facing.UpRight));
             _state.Add(Spawn(4, archer2, 5, 5, Facing.UpLeft));
         }
+
+        /// <summary>示例技能：三格直线，CD 两小回合</summary>
+        private static CardDef MakePierce()
+            => new CardDef
+            {
+                Id = "pierce",
+                Name = "穿刺",
+                Kind = CardKind.Skill,
+                SpeedCost = 2,
+                SlotPatterns = new[] { SlotMask.S2, SlotMask.S4 },
+                UsesFacing = true,
+                Cooldown = 2,
+                OwnAttack = new AttackProfile
+                {
+                    Kind = AttackKind.Melee,
+                    Shape = ShapeKind.Forward,
+                    Distance = 3,
+                    Hit = HitPolicy.First
+                }
+            };
 
         private static CharacterDef MakeChar(string id, string name, int strength, int agility, AttackProfile attack)
             => new CharacterDef
@@ -214,6 +245,10 @@ namespace Tianqi.Client
 
             _statusLine = summary.Count == 0 ? "这一轮没人动" : string.Join("   ·   ", summary.ToArray());
             if (_statusLine.Length > 240) _statusLine = _statusLine.Substring(0, 240) + "…";
+
+            // 结算过程同步进右侧面板，方便回看
+            for (int i = 0; i < summary.Count; i++) _logLines.Add(summary[i]);
+            while (_logLines.Count > MaxLogLines) _logLines.RemoveAt(0);
 
             if (!_player.Alive || _state.IsOver)
             {
@@ -356,7 +391,29 @@ namespace Tianqi.Client
                 _labelStyle);
 
             DrawUnitBars();
+            DrawLog();
             DrawHand();
+        }
+
+        private void DrawLog()
+        {
+            if (_logLines.Count == 0) return;
+
+            const float w = 360f;
+            float x = Screen.width - w - 16f;
+            float y = 96f;
+            float h = _logLines.Count * 19f + 40f;
+
+            GUI.color = new Color(0.05f, 0.05f, 0.07f, 0.88f);
+            GUI.DrawTexture(new Rect(x, y, w, h), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+
+            GUI.Label(new Rect(x + 12f, y + 8f, w - 24f, 20f), "最近结算", _logTitleStyle);
+
+            for (int i = 0; i < _logLines.Count; i++)
+            {
+                GUI.Label(new Rect(x + 12f, y + 28f + i * 19f, w - 24f, 20f), _logLines[i], _logLineStyle);
+            }
         }
 
         private void DrawUnitBars()
@@ -436,6 +493,19 @@ namespace Tianqi.Client
             {
                 fontSize = 13,
                 alignment = TextAnchor.MiddleCenter
+            };
+
+            _logTitleStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 13,
+                normal = { textColor = new Color(0.58f, 0.58f, 0.70f) }
+            };
+
+            _logLineStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontSize = 12,
+                clipping = TextClipping.Clip,
+                normal = { textColor = new Color(0.82f, 0.82f, 0.90f) }
             };
         }
 
