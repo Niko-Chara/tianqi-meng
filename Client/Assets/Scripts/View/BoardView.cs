@@ -24,6 +24,7 @@ namespace Tianqi.Client
         private Sprite _unitSprite;
 
         private readonly Dictionary<int, GameObject> _unitObjects = new Dictionary<int, GameObject>();
+        private readonly Dictionary<int, GameObject> _facingObjects = new Dictionary<int, GameObject>();
         private readonly Dictionary<int, SpriteRenderer> _cellRenderers = new Dictionary<int, SpriteRenderer>();
         private readonly HashSet<int> _rangeCells = new HashSet<int>();
 
@@ -186,6 +187,37 @@ namespace Tianqi.Client
                 sr.sortingOrder = 2;
 
                 _unitObjects[c.Id] = go;
+
+                // 朝向指示条，不挂在单位下面，免得被父级缩放带歪
+                var dirGo = new GameObject($"facing_{c.Id}");
+                dirGo.transform.SetParent(transform, false);
+                dirGo.transform.localScale = new Vector3(0.1f, 0.34f, 1f);
+
+                var dirSr = dirGo.AddComponent<SpriteRenderer>();
+                dirSr.sprite = _unitSprite;
+                dirSr.color = new Color(1f, 0.95f, 0.55f, 0.85f);
+                dirSr.sortingOrder = 1;
+
+                _facingObjects[c.Id] = dirGo;
+            }
+
+            SyncUnits();
+        }
+
+        /// <summary>朝向映射成 Z 轴旋转角。Unity 2D 里 Up 是 0°，顺时针为负</summary>
+        private static float FacingAngle(Facing f)
+        {
+            switch (f)
+            {
+                case Facing.Up: return 0f;
+                case Facing.UpRight: return -45f;
+                case Facing.Right: return -90f;
+                case Facing.DownRight: return -135f;
+                case Facing.Down: return 180f;
+                case Facing.DownLeft: return 135f;
+                case Facing.Left: return 90f;
+                case Facing.UpLeft: return 45f;
+                default: return 0f;
             }
         }
 
@@ -344,7 +376,9 @@ namespace Tianqi.Client
             foreach (var c in _state.Combatants)
             {
                 if (!_unitObjects.TryGetValue(c.Id, out var go)) continue;
+
                 go.transform.position = World(c.Pos);
+                go.transform.localScale = c.Id == PlayerId ? Vector3.one * 0.68f : Vector3.one * 0.58f;
 
                 var sr = go.GetComponent<SpriteRenderer>();
                 if (sr != null)
@@ -353,12 +387,23 @@ namespace Tianqi.Client
                     sr.color = c.Alive ? color : new Color(color.r * 0.35f, color.g * 0.35f, color.b * 0.35f, 0.45f);
                     sr.sortingOrder = c.Id == PlayerId ? 3 : 2;
                 }
-            }
 
-            foreach (var c in _state.Combatants)
-            {
-                if (!_unitObjects.TryGetValue(c.Id, out var go)) continue;
-                go.transform.localScale = c.Id == PlayerId ? Vector3.one * 0.68f : Vector3.one * 0.58f;
+                if (!_facingObjects.TryGetValue(c.Id, out var dirGo)) continue;
+
+                if (!c.Alive)
+                {
+                    dirGo.SetActive(false);
+                    continue;
+                }
+
+                dirGo.SetActive(true);
+
+                Directions.ToOffset(c.Facing, out int dx, out int dy);
+
+                // Grid 的 y 向下，Unity 的 y 向上，取负
+                var basePos = World(c.Pos);
+                dirGo.transform.position = basePos + new Vector3(dx * 0.38f, -dy * 0.38f, 0f);
+                dirGo.transform.rotation = Quaternion.Euler(0f, 0f, FacingAngle(c.Facing));
             }
         }
 
