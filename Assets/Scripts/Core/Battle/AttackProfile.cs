@@ -61,5 +61,15 @@ namespace Tianqi.Core.Battle
                 Distance = radius,
                 Hit = HitPolicy.All
             };
+
+        /// <summary>大型飞行物，飞到末端或撞到东西就爆炸</summary>
+        public static AttackProfile LargeBall(int length)
+            => new AttackProfile
+            {
+                Kind = AttackKind.LargeProjectile,
+                Shape = ShapeKind.Forward,
+                Distance = length,
+                Hit = HitPolicy.First
+            };
     }
 }

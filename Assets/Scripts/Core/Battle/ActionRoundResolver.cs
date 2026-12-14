@@ -42,6 +42,12 @@ namespace Tianqi.Core.Battle
 
             public bool IsProjectile;
 
+            /// <summary>伤害来源格。爆炸时是爆炸中心</summary>
+            public GridPos Origin;
+
+            /// <summary>爆炸产生的范围攻击，不参与配对</summary>
+            public bool IsExplosion;
+
             /// <summary>被拼刀或精准攻击化解</summary>
             public bool Nullified;
 
@@ -100,7 +106,8 @@ namespace Tianqi.Core.Battle
 
         private static void ResolveBucket(BattleState state, List<AttackInstance> bucket, int actionRound, RoundResult result)
         {
-            PairUp(bucket);
+            var explosions = new List<AttackInstance>();
+            PairUp(state, bucket, explosions);
 
             foreach (var atk in bucket)
             {
@@ -111,10 +118,17 @@ namespace Tianqi.Core.Battle
                 }
                 LandAttack(state, atk, actionRound, false, result);
             }
+
+            // 相撞引爆的爆炸在配对之后落地
+            foreach (var ex in explosions)
+            {
+                result.Log.Add($"{ex.Actor} 的大型飞行物在 {ex.Origin} 爆炸");
+                LandAttack(state, ex, actionRound, false, result);
+            }
         }
 
         /// <summary>两两配对判定交互</summary>
-        private static void PairUp(List<AttackInstance> bucket)
+        private static void PairUp(BattleState state, List<AttackInstance> bucket, List<AttackInstance> explosions)
         {
             for (int i = 0; i < bucket.Count; i++)
             {
@@ -123,6 +137,7 @@ namespace Tianqi.Core.Battle
                     var a = bucket[i];
                     var b = bucket[j];
                     if (a.Nullified || b.Nullified) continue;
+                    if (a.IsExplosion || b.IsExplosion) continue;
 
                     bool aMelee = a.Profile.Kind == AttackKind.Melee;
                     bool bMelee = b.Profile.Kind == AttackKind.Melee;
@@ -136,7 +151,7 @@ namespace Tianqi.Core.Battle
                     else if (bMelee && aSmall)
                         PreciseAttack(a, b);
                     else if (a.IsProjectile && b.IsProjectile)
-                        ProjectileCollide(a, b);
+                        ProjectileCollide(state, a, b, explosions);
                 }
             }
         }
@@ -203,16 +218,28 @@ namespace Tianqi.Core.Battle
 
         private static void LandAttack(BattleState state, AttackInstance atk, int actionRound, bool pierceBlock, RoundResult result)
         {
+            // 大型飞行物命中或飞到末端都会爆炸，爆炸点即攻击源
+            if (atk.Profile.Kind == AttackKind.LargeProjectile && !atk.IsExplosion)
+            {
+                GridPos center = atk.Hits.Count > 0
+                    ? atk.Hits[0].Value
+                    : (atk.Path != null && atk.Path.Count > 0 ? atk.Path[atk.Path.Count - 1] : atk.Origin);
+
+                result.Log.Add($"{atk.Actor} 的大型飞行物在 {center} 爆炸");
+                LandAttack(state, MakeExplosion(state, atk, center), actionRound, false, result);
+                return;
+            }
+
             if (atk.Hits.Count == 0)
             {
-                result.Log.Add($"{atk.Actor} 攻击落空");
+                result.Log.Add(atk.IsExplosion ? $"{atk.Actor} 的爆炸没有波及任何人" : $"{atk.Actor} 攻击落空");
                 return;
             }
 
             foreach (var hit in atk.Hits)
             {
                 var target = hit.Key;
-                var tag = AttackResolver.TagsFromOrigin(atk.Actor.Pos, hit.Value);
+                var tag = AttackResolver.TagsFromOrigin(atk.Origin, hit.Value);
                 int dmg = atk.Damage;
 
                 if (result.Immune.Contains(target.Id))
@@ -229,7 +256,7 @@ namespace Tianqi.Core.Battle
                         result.Immune.Add(target.Id);
                         result.Log.Add($"{target} 格挡成功，完全免伤并向 {atk.Actor} 弹反");
 
-                        if (Directions.TryFromOffset(atk.Actor.Pos.X - target.Pos.X, atk.Actor.Pos.Y - target.Pos.Y, out var back))
+                        if (Directions.TryFromOffset(atk.Origin.X - target.Pos.X, atk.Origin.Y - target.Pos.Y, out var back))
                         {
                             result.ExtraActions.Add(new PlannedAction
                             {
@@ -297,6 +324,7 @@ namespace Tianqi.Core.Battle
                 Path = path,
                 FacingDir = actor.Facing,
                 IsProjectile = isProjectile,
+                Origin = actor.Pos,
                 Hits = hits,
                 Damage = actor.Panel.Attack
             };
@@ -389,30 +417,47 @@ namespace Tianqi.Core.Battle
             || kind == AttackKind.LargeProjectile
             || kind == AttackKind.Thrown;
 
-        /// <summary>两个飞行物在空中相撞：同格直接撞，相邻且相向在中间撞</summary>
-        private static void ProjectileCollide(AttackInstance a, AttackInstance b)
+        /// <summary>
+        /// 飞行物空中相撞。只有大型飞行物参与：大型引爆，小型照飞。
+        /// 同格直接撞，相邻且相向在中间撞。
+        /// </summary>
+        private static void ProjectileCollide(BattleState state, AttackInstance a, AttackInstance b, List<AttackInstance> explosions)
         {
             if (a.Path == null || b.Path == null) return;
-            if (!TryCollide(a, b)) return;
 
+            bool aLarge = a.Profile.Kind == AttackKind.LargeProjectile;
+            bool bLarge = b.Profile.Kind == AttackKind.LargeProjectile;
+            if (!aLarge && !bLarge) return; // 小对小不撞
+
+            if (!TryCollide(a, b, out var hitCell)) return;
+
+            // 撞上的双方都没了，大型额外引爆
             a.Nullified = true;
             b.Nullified = true;
-            a.CancelReason = $"与 {b.Actor} 的飞行物在空中相撞";
-            b.CancelReason = $"与 {a.Actor} 的飞行物在空中相撞";
+
+            a.CancelReason = aLarge ? "撞上对方飞行物，引爆" : "与对方飞行物同归于尽";
+            b.CancelReason = bLarge ? "撞上对方飞行物，引爆" : "与对方飞行物同归于尽";
+
+            if (aLarge) explosions.Add(MakeExplosion(state, a, hitCell));
+            if (bLarge) explosions.Add(MakeExplosion(state, b, hitCell));
         }
 
-        private static bool TryCollide(AttackInstance a, AttackInstance b)
+        private static bool TryCollide(AttackInstance a, AttackInstance b, out GridPos cell)
         {
-            // 同一格：垂直交叉、任意情况，只要路径共用一格就撞
+            // 同一格
             for (int i = 0; i < a.Path.Count; i++)
             {
                 for (int j = 0; j < b.Path.Count; j++)
                 {
-                    if (a.Path[i] == b.Path[j]) return true;
+                    if (a.Path[i] == b.Path[j])
+                    {
+                        cell = a.Path[i];
+                        return true;
+                    }
                 }
             }
 
-            // 相邻格且相向：在中间相撞
+            // 相邻格且相向
             Directions.ToOffset(a.FacingDir, out int adx, out int ady);
             Directions.ToOffset(b.FacingDir, out int bdx, out int bdy);
             if (adx == -bdx && ady == -bdy)
@@ -421,12 +466,50 @@ namespace Tianqi.Core.Battle
                 {
                     for (int j = 0; j < b.Path.Count; j++)
                     {
-                        if (a.Path[i].ChebyshevDistance(b.Path[j]) == 1) return true;
+                        if (a.Path[i].ChebyshevDistance(b.Path[j]) == 1)
+                        {
+                            cell = a.Path[i];
+                            return true;
+                        }
                     }
                 }
             }
 
+            cell = GridPos.Invalid;
             return false;
+        }
+
+        /// <summary>以爆炸点为中心生成一个 3×3 范围攻击，爆炸点即攻击源</summary>
+        private static AttackInstance MakeExplosion(BattleState state, AttackInstance source, GridPos center)
+        {
+            var profile = new AttackProfile
+            {
+                Kind = source.Profile.Kind,
+                Nature = source.Profile.Nature,
+                Shape = ShapeKind.Around,
+                Distance = 1,
+                Hit = HitPolicy.All,
+                RequiresFacing = false
+            };
+
+            var cells = AttackResolver.ResolveShape(center, Facing.Up, profile, state.Map);
+            var hits = new List<KeyValuePair<Combatant, GridPos>>();
+            foreach (var c in cells)
+            {
+                var t = state.At(c);
+                if (t != null) hits.Add(new KeyValuePair<Combatant, GridPos>(t, c));
+            }
+
+            return new AttackInstance
+            {
+                Actor = source.Actor,
+                Profile = profile,
+                Cells = cells,
+                Hits = hits,
+                Damage = source.Damage,
+                Origin = center,
+                IsExplosion = true
+            };
         }
     }
 }

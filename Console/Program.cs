@@ -28,6 +28,12 @@ namespace Tianqi.ConsoleApp
                 case "cross":
                     RunCross();
                     break;
+                case "large":
+                    RunLargeCollide();
+                    break;
+                case "blast":
+                    RunBlast();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -117,6 +123,44 @@ namespace Tianqi.ConsoleApp
             new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) => PlanBoth(c, Facing.Right, Facing.Down), 1);
 
             Summary(state, a, b);
+        }
+
+        /// <summary>大型飞行物撞上小型飞行物，验证引爆</summary>
+        private static void RunLargeCollide()
+        {
+            var state = NewState();
+            var bigDef = Define("big", "炮手(攻12)", 6, 2, AttackProfile.LargeBall(4));
+            var smallDef = Define("small", "弓手(攻8)", 2, 4, AttackProfile.Line(4));
+
+            var big = Spawn(state, 1, bigDef, 0, 3, Facing.Right);
+            var small = Spawn(state, 2, smallDef, 6, 3, Facing.Left);
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) => PlanBoth(c, Facing.Right, Facing.Left), 1);
+
+            Summary(state, big, small);
+        }
+
+        /// <summary>大型飞行物飞到末端爆炸</summary>
+        private static void RunBlast()
+        {
+            var state = NewState();
+            var bigDef = Define("big", "炮手(攻12)", 6, 2, AttackProfile.LargeBall(4));
+            var dummyDef = Define("dummy", "靶子", 1, 1, AttackProfile.Melee());
+
+            var big = Spawn(state, 1, bigDef, 0, 3, Facing.Right);
+            var dummy = Spawn(state, 2, dummyDef, 5, 3, Facing.Left);
+
+            Banner(state);
+            new BattleRunner(state, Console.WriteLine).RunBigRound((c, sr) =>
+            {
+                if (c.Id != 1) return new List<PlannedAction>();
+                var list = new List<PlannedAction>();
+                Add(list, c, CardLibrary.Attack, Facing.Right);
+                return list;
+            }, 1);
+
+            Summary(state, big, dummy);
         }
 
         private static IList<PlannedAction> PlanBoth(Combatant c, Facing first, Facing second)
