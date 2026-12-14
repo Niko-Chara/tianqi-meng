@@ -59,6 +59,12 @@ namespace Tianqi.Core.Cards
         /// <summary>打出后本小回合的攻击会冲到最远格</summary>
         public bool ChargesOnAttack;
 
+        /// <summary>
+        /// 这张牌声明允许斜向移动。
+        /// 默认移动只能上下左右，斜走必须由角色特性或这张牌明确声明
+        /// </summary>
+        public bool AllowsDiagonalMove;
+
         /// <summary>放置类牌挂的放置物定义</summary>
         public PlacableDef Placable;
 

@@ -82,8 +82,20 @@ namespace Tianqi.Client
         /// <summary>飘字：伤害、治疗之类的即时反馈</summary>
         private readonly List<FloatText> _floats = new List<FloatText>();
 
-        /// <summary>本轮结算产生的攻击事件，结算完统一播放特效</summary>
-        private readonly List<AttackEvent> _pendingFx = new List<AttackEvent>();
+        /// <summary>正在逐行动轮播放结算</summary>
+        private bool _resolving;
+
+        /// <summary>跳过这次结算剩下的所有轮</summary>
+        private bool _skipResolve;
+
+        /// <summary>只跳过当前这一轮</summary>
+        private bool _skipRound;
+
+        /// <summary>当前播到第几个行动轮</summary>
+        private int _resolveRound;
+
+        /// <summary>当前行动轮的过程文字</summary>
+        private readonly List<string> _roundLines = new List<string>();
 
         private class FloatText
         {
@@ -371,8 +383,13 @@ namespace Tianqi.Client
 
         private void EndSmallRound()
         {
-            if (!_committing) return;
+            if (!_committing || _resolving) return;
+
             _committing = false;
+            _pendingCard = null;
+            _pendingIndex = -1;
+            _moveCells.Clear();
+            _uiBlockers.Clear();
 
             // 收 AI 的动作
             var aiQueues = new Dictionary<int, Queue<PlannedAction>>();
@@ -386,11 +403,17 @@ namespace Tianqi.Client
                 aiQueues[c.Id] = new Queue<PlannedAction>(plan);
             }
 
-            // 记下结算前的血量，用来生成飘字
-            var hpBefore = new Dictionary<int, int>();
-            foreach (var c in _state.Combatants) hpBefore[c.Id] = c.Hp;
+            StartCoroutine(ResolveSmallRound(new Queue<PlannedAction>(_playerPlan), aiQueues));
+        }
 
-            var playerQueue = new Queue<PlannedAction>(_playerPlan);
+        /// <summary>一个行动轮一个行动轮地推进，中间留时间让玩家看清</summary>
+        private IEnumerator ResolveSmallRound(Queue<PlannedAction> playerQueue, Dictionary<int, Queue<PlannedAction>> aiQueues)
+        {
+            _resolving = true;
+            _skipResolve = false;
+            _rangeCells.Clear();
+            RefreshCells();
+
             int round = 1;
             var summary = new List<string>();
 
@@ -403,58 +426,46 @@ namespace Tianqi.Client
 
                 if (actions.Count == 0) break;
 
+                // 这一轮谁在动，先摆出来
+                _resolveRound = round;
+                _roundLines.Clear();
+                _roundLines.Add(DescribeActions(actions));
+
+                var hpBefore = new Dictionary<int, int>();
+                foreach (var c in _state.Combatants) hpBefore[c.Id] = c.Hp;
+
+                var starts = CapturePositions();
                 var result = ActionRoundResolver.Resolve(_state, actions, round);
+
+                _roundLines.AddRange(result.Log);
                 summary.AddRange(result.Log);
-                _pendingFx.AddRange(result.Attacks);
+
+                for (int i = 0; i < result.Attacks.Count; i++) PlayHitFx(result.Attacks[i]);
+                SpawnDamageFloats(hpBefore);
+
+                // 日志跟着一起走，Tab 面板能看到实时过程
+                for (int i = 0; i < result.Log.Count; i++) _logLines.Add(result.Log[i]);
+                while (_logLines.Count > MaxLogLines) _logLines.RemoveAt(0);
+
+                SyncUnits(false);
+                yield return AnimateMove(starts);
+                yield return WaitResolve(0.45f);
+
                 round++;
             }
 
-            // 攻击连线
-            for (int i = 0; i < _pendingFx.Count; i++) PlayHitFx(_pendingFx[i]);
-            _pendingFx.Clear();
-
-            // 血量变化转成飘字
-            foreach (var c in _state.Combatants)
-            {
-                if (!hpBefore.TryGetValue(c.Id, out int before)) continue;
-                int delta = c.Hp - before;
-                if (delta == 0) continue;
-
-                _floats.Add(new FloatText
-                {
-                    World = World(c.Pos) + new Vector3(0f, 0.45f, 0f),
-                    Text = delta.ToString(),
-                    Life = 1.2f,
-                    MaxLife = 1.2f,
-                    Color = delta < 0 ? new Color(1f, 0.42f, 0.38f) : new Color(0.45f, 0.95f, 0.55f)
-                });
-            }
-
-            // 先把非位置的状态更新掉，位置留给协程做过渡
-            var starts = new Dictionary<int, Vector3>();
-            foreach (var c in _state.Combatants)
-            {
-                if (_unitObjects.TryGetValue(c.Id, out var go)) starts[c.Id] = go.transform.position;
-            }
-
-            SyncUnits(false);
-            StartCoroutine(AnimateMove(starts));
-
-            _rangeCells.Clear();
+            _resolving = false;
+            _roundLines.Clear();
 
             _statusLine = summary.Count == 0 ? "这一轮没人动" : string.Join("   ·   ", summary.ToArray());
             if (_statusLine.Length > 240) _statusLine = _statusLine.Substring(0, 240) + "…";
-
-            // 结算过程同步进右侧面板，方便回看
-            for (int i = 0; i < summary.Count; i++) _logLines.Add(summary[i]);
-            while (_logLines.Count > MaxLogLines) _logLines.RemoveAt(0);
 
             if (!_player.Alive || _state.IsOver)
             {
                 _gameOver = true;
                 _hintLine = _player.Alive ? "你还活着，赢了" : "你被击倒了";
                 RefreshCells();
-                return;
+                yield break;
             }
 
             _smallRound++;
@@ -469,6 +480,63 @@ namespace Tianqi.Client
             BeginSmallRound();
         }
 
+        /// <summary>这一轮谁做了什么，用一句话摆出来</summary>
+        private static string DescribeActions(List<PlannedAction> actions)
+        {
+            var parts = new List<string>();
+            for (int i = 0; i < actions.Count; i++)
+            {
+                var a = actions[i];
+                if (a.Card == null) continue;
+                parts.Add($"{a.Actor.Def.Name} {a.Card.Name}{FacingArrow(a.Facing)}");
+            }
+
+            return string.Join("   ", parts.ToArray());
+        }
+
+        private Dictionary<int, Vector3> CapturePositions()
+        {
+            var starts = new Dictionary<int, Vector3>();
+            foreach (var c in _state.Combatants)
+                if (_unitObjects.TryGetValue(c.Id, out var go)) starts[c.Id] = go.transform.position;
+
+            return starts;
+        }
+
+        private void SpawnDamageFloats(Dictionary<int, int> hpBefore)
+        {
+            foreach (var c in _state.Combatants)
+            {
+                if (!hpBefore.TryGetValue(c.Id, out int before)) continue;
+
+                int delta = c.Hp - before;
+                if (delta == 0) continue;
+
+                _floats.Add(new FloatText
+                {
+                    World = World(c.Pos) + new Vector3(0f, 0.45f, 0f),
+                    Text = delta.ToString(),
+                    Life = 1.2f,
+                    MaxLife = 1.2f,
+                    Color = delta < 0 ? new Color(1f, 0.42f, 0.38f) : new Color(0.45f, 0.95f, 0.55f)
+                });
+            }
+        }
+
+        /// <summary>轮与轮之间的停顿，可以被跳过</summary>
+        private IEnumerator WaitResolve(float seconds)
+        {
+            float t = 0f;
+
+            while (!_skipResolve && !_skipRound && t < seconds)
+            {
+                t += Time.deltaTime;
+                yield return null;
+            }
+
+            _skipRound = false;
+        }
+
         // ------------------------------------------------------------ 输入
 
         private void Update()
@@ -478,6 +546,14 @@ namespace Tianqi.Client
             if (Input.GetKeyDown(KeyCode.Tab)) _showLog = !_showLog;
 
             if (_phase != Phase.Battle || _gameOver) return;
+
+            // 结算播放中：左键或空格跳过当前轮，Esc 跳掉剩下全部
+            if (_resolving)
+            {
+                if (Input.GetKeyDown(KeyCode.Escape)) _skipResolve = true;
+                else if (Input.GetKeyDown(KeyCode.Space) || Input.GetMouseButtonDown(0)) _skipRound = true;
+                return;
+            }
 
             if (Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1))
             {
@@ -529,7 +605,13 @@ namespace Tianqi.Client
                 // 移动牌把落点一起传下去，点一格就走一格，点两格就走两格
                 GridPos? target = _pendingCard.Kind == CardKind.Move ? (GridPos?)pos : null;
 
-                if (SimpleAi.AddCard(_playerPlan, _player, _pendingCard, dir, target))
+                bool diagonalOk = _pendingCard.AllowsDiagonalMove || _player.Def.AllowsDiagonalMove;
+
+                if (_pendingCard.Kind == CardKind.Move && !diagonalOk && !Directions.IsOrthogonal(dir))
+                {
+                    _statusLine = "斜着走不了。移动只能上下左右，斜向要有角色特性或专门的牌";
+                }
+                else if (SimpleAi.AddCard(_playerPlan, _player, _pendingCard, dir, target))
                 {
                     _statusLine = $"排入 {_pendingCard.Name}，朝 {dir}，剩余速度 {_player.SpeedLeft}/{_player.EffectiveSpeed}";
                     _pendingCard = null;
@@ -607,10 +689,14 @@ namespace Tianqi.Client
             if (card == null || card.Kind != CardKind.Move || _player == null || _state == null) return;
 
             int steps = Mathf.Max(1, _player.Def.MoveDistance);
+            bool diagonalOk = card.AllowsDiagonalMove || _player.Def.AllowsDiagonalMove;
 
             for (int i = 0; i < 8; i++)
             {
-                Directions.ToOffset((Facing)i, out int dx, out int dy);
+                var facing = (Facing)i;
+                if (!diagonalOk && !Directions.IsOrthogonal(facing)) continue;
+
+                Directions.ToOffset(facing, out int dx, out int dy);
 
                 for (int s = 1; s <= steps; s++)
                 {
@@ -713,8 +799,32 @@ namespace Tianqi.Client
             DrawUnitBars();
             DrawFloats();
             if (_showLog) DrawLog();
+            if (_resolving) DrawResolveBanner();
             if (!_gameOver) DrawHand();
             else DrawGameOver();
+        }
+
+        /// <summary>结算过程面板：现在是第几行动轮，这一轮发生了什么</summary>
+        private void DrawResolveBanner()
+        {
+            const float w = 560f;
+            const int maxLines = 6;
+
+            int shown = Mathf.Min(_roundLines.Count, maxLines);
+            float h = 44f + shown * 21f + 24f;
+
+            var rect = new Rect((Screen.width - w) * 0.5f, Screen.height - h - 22f, w, h);
+            RoundRect(rect, new Color(0.06f, 0.06f, 0.10f, 0.95f), 12);
+            RoundRect(new Rect(rect.x + 3f, rect.y + 3f, rect.width - 6f, 3f), new Color(0.95f, 0.78f, 0.36f), 2);
+
+            GUI.Label(new Rect(rect.x, rect.y + 10f, w, 24f), $"第 {_resolveRound} 行动轮", _cardNameStyle);
+
+            for (int i = 0; i < shown; i++)
+            {
+                GUI.Label(new Rect(rect.x + 16f, rect.y + 38f + i * 21f, w - 32f, 22f), _roundLines[i], _tipStyle);
+            }
+
+            GUI.Label(new Rect(rect.x, rect.yMax - 22f, w, 18f), "空格 跳过本轮　　Esc 跳过全部", _cardSubStyle);
         }
 
         private void DrawGameOver()
@@ -742,6 +852,13 @@ namespace Tianqi.Client
 
         private void BackToSetup()
         {
+            // 结算协程还在跑的话先掐掉，否则它下一帧会摸到已经清空的 _state
+            StopAllCoroutines();
+            _resolving = false;
+            _skipResolve = false;
+            _skipRound = false;
+            _roundLines.Clear();
+
             ClearBoard();
             _state = null;
             _player = null;

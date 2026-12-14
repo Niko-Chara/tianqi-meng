@@ -79,6 +79,9 @@ namespace Tianqi.ConsoleApp
                 case "undo":
                     RunUndo();
                     break;
+                case "diagonal":
+                    RunDiagonal();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -845,6 +848,74 @@ namespace Tianqi.ConsoleApp
             checks++;
             if (ok) passes++;
             Console.WriteLine($"[{(ok ? "OK" : "FAIL")}] {label}");
+        }
+
+        /// <summary>斜向移动：默认不许，角色或牌声明了才许</summary>
+        private static void RunDiagonal()
+        {
+            // 1 没声明：斜着走不动，但朝向改了
+            var state = NewState();
+            var plain = Spawn(state, 1, Define("plain", "普通兵", 2, 3, AttackProfile.Melee()), 3, 5, Facing.Up);
+            var foe = Spawn(state, 2, Define("foe", "木桩", 2, 3, AttackProfile.Melee()), 1, 1, Facing.Down);
+
+            var res = ResolveMoveOnly(state, plain, CardLibrary.Move, Facing.UpRight, plain.Pos);
+            Check("斜向移动被拒，位置不动", plain.Pos == new GridPos(3, 5));
+            Check("朝向还是转过去了", plain.Facing == Facing.UpRight);
+            Check("日志里说明了原因", res.Log.Exists(l => l.Contains("斜向")));
+
+            // 2 牌声明了斜向：能走
+            var cardDiag = new CardDef
+            {
+                Id = "move_diag",
+                Name = "斜步",
+                Kind = CardKind.Move,
+                SpeedCost = 1,
+                AllowsDiagonalMove = true
+            };
+            var res2 = ResolveMoveOnly(state, plain, cardDiag, Facing.UpRight, plain.Pos.Offset(1, -1));
+            Check("牌声明斜向就能走", plain.Pos == new GridPos(4, 4));
+
+            // 3 角色特性声明了斜向：能走
+            var oddDef = Define("odd", "斜行者", 2, 3, AttackProfile.Melee());
+            oddDef.AllowsDiagonalMove = true;
+            var odd = Spawn(state, 3, oddDef, 3, 5, Facing.Up);
+            ResolveMoveOnly(state, odd, CardLibrary.Move, Facing.UpLeft, odd.Pos.Offset(-1, -1));
+            Check("角色特性声明斜向也能走", odd.Pos == new GridPos(2, 4));
+
+            // 4 正交方向不受影响
+            var straight = Spawn(state, 4, Define("straight", "直行者", 2, 3, AttackProfile.Melee()), 3, 5, Facing.Up);
+            ResolveMoveOnly(state, straight, CardLibrary.Move, Facing.Up, straight.Pos.Offset(0, -1));
+            Check("上下左右照常走", straight.Pos == new GridPos(3, 4));
+
+            // 5 AI 靠近时不能挑斜向
+            var aiState = NewState();
+            var me = Spawn(aiState, 1, CharacterLibrary.Warrior(), 5, 5, Facing.Up);
+            var target = Spawn(aiState, 2, Define("t", "目标", 2, 3, AttackProfile.Melee()), 1, 1, Facing.Down);
+            me.OnBigRoundStart();
+            me.OnSmallRoundStart();
+
+            var plan = SimpleAi.Plan(aiState, me, target);
+            var moveAction = plan.FirstOrDefault(a => a.Card != null && a.Card.Kind == CardKind.Move);
+            Check("AI 排出了移动", moveAction != null);
+            Check("AI 的移动方向是正交", moveAction != null && Directions.IsOrthogonal(moveAction.Facing));
+
+            Console.WriteLine();
+            Console.WriteLine($"AI 朝向 {moveAction?.Facing}，起点 (5,5) 目标 (1,1)");
+            Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
+        }
+
+        private static RoundResult ResolveMoveOnly(BattleState state, Combatant c, CardDef card, Facing facing, GridPos target)
+        {
+            var action = new PlannedAction
+            {
+                Actor = c,
+                Card = card,
+                Facing = facing,
+                TargetCell = target,
+                Priority = CardPriority.Of(card)
+            };
+
+            return ActionRoundResolver.Resolve(state, new List<PlannedAction> { action }, 1);
         }
 
         private static Combatant NearestEnemy(BattleState state, Combatant self)

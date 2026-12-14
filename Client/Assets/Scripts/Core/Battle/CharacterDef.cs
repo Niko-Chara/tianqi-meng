@@ -18,6 +18,12 @@ namespace Tianqi.Core.Battle
         /// <summary>每小回合手牌里给几张移动牌</summary>
         public int MoveCards = 1;
 
+        /// <summary>
+        /// 角色特性声明：允许斜向移动。
+        /// 默认只能上下左右走，斜走必须由角色或那张牌明确声明
+        /// </summary>
+        public bool AllowsDiagonalMove;
+
         /// <summary>技能池，三选二</summary>
         public CardDef[] SkillPool = new CardDef[0];
 

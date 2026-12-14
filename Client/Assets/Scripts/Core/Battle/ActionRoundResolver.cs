@@ -440,6 +440,16 @@ namespace Tianqi.Core.Battle
                 return;
             }
 
+            // 默认只能上下左右走。斜向要角色特性或这张牌明确声明，没声明就只转身不动
+            if (!Directions.IsOrthogonal(action.Facing)
+                && !action.Card.AllowsDiagonalMove
+                && !c.Def.AllowsDiagonalMove)
+            {
+                c.Facing = action.Facing;
+                result.Log.Add($"{c} 转向 {action.Facing}，但斜向移动没被声明，原地不动");
+                return;
+            }
+
             Directions.ToOffset(action.Facing, out int dx, out int dy);
 
             int steps = c.Def.MoveDistance > 0 ? c.Def.MoveDistance : 1;

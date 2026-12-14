@@ -39,13 +39,59 @@ namespace Tianqi.Core.Ai
                 return list;
             }
 
-            if (Directions.TryFromOffset(enemy.Pos.X - self.Pos.X, enemy.Pos.Y - self.Pos.Y, out var moveDir))
+            if (TryStepDirection(state, self, enemy, CardLibrary.Move, out var moveDir))
             {
                 AddCard(list, self, CardLibrary.Move, moveDir);
                 AddCard(list, self, CardLibrary.Move, moveDir);
             }
 
             return list;
+        }
+
+        /// <summary>
+        /// 挑一个靠近敌人的方向。默认不能斜走，所以先补差距大的那个轴，
+        /// 那个轴被挡住再试另一个轴
+        /// </summary>
+        private static bool TryStepDirection(BattleState state, Combatant self, Combatant enemy, CardDef card, out Facing dir)
+        {
+            dir = self.Facing;
+
+            int dx = enemy.Pos.X - self.Pos.X;
+            int dy = enemy.Pos.Y - self.Pos.Y;
+            if (dx == 0 && dy == 0) return false;
+
+            var horizontal = dx == 0 ? (Facing?)null : (dx > 0 ? Facing.Right : Facing.Left);
+            var vertical = dy == 0 ? (Facing?)null : (dy > 0 ? Facing.Down : Facing.Up);
+
+            var tries = System.Math.Abs(dx) >= System.Math.Abs(dy)
+                ? new[] { horizontal, vertical }
+                : new[] { vertical, horizontal };
+
+            for (int i = 0; i < tries.Length; i++)
+            {
+                if (tries[i] == null) continue;
+                if (CanStep(state, self, tries[i].Value)) { dir = tries[i].Value; return true; }
+            }
+
+            bool diagonalOk = (card != null && card.AllowsDiagonalMove) || self.Def.AllowsDiagonalMove;
+            if (!diagonalOk) return false;
+
+            // 声明过斜向的角色/牌，两个正交轴都被挡住时允许走斜线
+            for (int i = 0; i < 8; i++)
+            {
+                var f = (Facing)i;
+                if (Directions.IsOrthogonal(f)) continue;
+                if (CanStep(state, self, f)) { dir = f; return true; }
+            }
+
+            return false;
+        }
+
+        private static bool CanStep(BattleState state, Combatant self, Facing facing)
+        {
+            Directions.ToOffset(facing, out int ox, out int oy);
+            var next = self.Pos.Offset(ox, oy);
+            return state.Map.IsWalkable(next) && state.At(next) == null;
         }
 
         /// <summary>把一张牌加入出牌列表，失败返回 false</summary>
