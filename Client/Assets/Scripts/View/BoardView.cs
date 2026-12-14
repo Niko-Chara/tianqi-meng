@@ -488,7 +488,10 @@ namespace Tianqi.Client
                     dir = d;
                 }
 
-                if (SimpleAi.AddCard(_playerPlan, _player, _pendingCard, dir))
+                // 移动牌把落点一起传下去，点一格就走一格，点两格就走两格
+                GridPos? target = _pendingCard.Kind == CardKind.Move ? (GridPos?)pos : null;
+
+                if (SimpleAi.AddCard(_playerPlan, _player, _pendingCard, dir, target))
                 {
                     _statusLine = $"排入 {_pendingCard.Name}，朝 {dir}，剩余速度 {_player.SpeedLeft}/{_player.EffectiveSpeed}";
                     _pendingCard = null;

@@ -49,7 +49,7 @@ namespace Tianqi.Core.Ai
         }
 
         /// <summary>把一张牌加入出牌列表，失败返回 false</summary>
-        public static bool AddCard(List<PlannedAction> list, Combatant c, CardDef card, Facing facing)
+        public static bool AddCard(List<PlannedAction> list, Combatant c, CardDef card, Facing facing, GridPos? target = null)
         {
             if (list == null || c == null || card == null) return false;
             if (!c.CanPaySpeed(card.SpeedCost)) return false;
@@ -69,6 +69,7 @@ namespace Tianqi.Core.Ai
                 Actor = c,
                 Card = card,
                 Facing = facing,
+                TargetCell = target ?? GridPos.Invalid,
                 Priority = CardPriority.Of(card)
             });
 

@@ -443,6 +443,16 @@ namespace Tianqi.Core.Battle
             Directions.ToOffset(action.Facing, out int dx, out int dy);
 
             int steps = c.Def.MoveDistance > 0 ? c.Def.MoveDistance : 1;
+
+            // 玩家点了具体落点：只走到那儿，不超上限
+            if (action.TargetCell.IsValid)
+            {
+                int dist = c.Pos.ChebyshevDistance(action.TargetCell);
+                var onLine = c.Pos.Offset(dx * dist, dy * dist);
+
+                if (onLine == action.TargetCell && dist > 0 && dist < steps) steps = dist;
+            }
+
             var from = c.Pos;
             bool moved = false;
 
