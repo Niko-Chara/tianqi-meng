@@ -1,6 +1,7 @@
 using System.Collections.Generic;
 using UnityEngine;
 using Tianqi.Core.Battle;
+using Tianqi.Core.Cards;
 using Tianqi.Core.Grid;
 
 namespace Tianqi.Client
@@ -21,7 +22,10 @@ namespace Tianqi.Client
         private readonly Dictionary<int, SpriteRenderer> _cellRenderers = new Dictionary<int, SpriteRenderer>();
 
         private GridPos _selected = GridPos.Invalid;
-        private string _statusLine = "点击格子查看信息";
+        private string _statusLine = "点击单位看攻击范围，按 R 推演一轮";
+        private int _round = 1;
+
+        private readonly HashSet<int> _rangeCells = new HashSet<int>();
 
         private static readonly Color[] UnitColors =
         {
@@ -137,6 +141,12 @@ namespace Tianqi.Client
 
         private void Update()
         {
+            if (Input.GetKeyDown(KeyCode.R))
+            {
+                StepRound();
+                return;
+            }
+
             if (!Input.GetMouseButtonDown(0)) return;
 
             var cam = Camera.main;
@@ -149,39 +159,197 @@ namespace Tianqi.Client
 
             var pos = new GridPos(x, y);
             _selected = pos;
+            _rangeCells.Clear();
 
             var occupant = _state.At(pos);
-            _statusLine = occupant == null
-                ? $"空格 {pos}"
-                : $"{occupant.Def.Name}  HP {occupant.Hp}/{occupant.Panel.MaxHp}  攻 {occupant.EffectiveAttack}  速 {occupant.EffectiveSpeed}  朝向 {occupant.Facing}";
+            if (occupant == null)
+            {
+                _statusLine = $"空格 {pos}";
+            }
+            else
+            {
+                _statusLine = $"{occupant.Def.Name}  HP {occupant.Hp}/{occupant.Panel.MaxHp}  攻 {occupant.EffectiveAttack}  速 {occupant.EffectiveSpeed}  朝向 {occupant.Facing}";
 
-            HighlightCells();
+                var cells = AttackResolver.ResolveShape(occupant.Pos, occupant.Facing, occupant.Def.BasicAttack, _state.Map);
+                for (int i = 0; i < cells.Count; i++) _rangeCells.Add(Key(cells[i]));
+            }
+
+            RefreshCells();
         }
 
-        private void HighlightCells()
+        /// <summary>按一下推演一个行动轮，所有人同时出招</summary>
+        private void StepRound()
         {
-            foreach (var kv in _cellRenderers)
+            var actions = new List<PlannedAction>();
+
+            foreach (var c in _state.Combatants)
             {
-                bool selected = kv.Key == Key(_selected);
-                kv.Value.color = selected
-                    ? new Color(0.35f, 0.35f, 0.48f)
-                    : ((kv.Key % Size + kv.Key / Size) % 2 == 0
-                        ? new Color(0.15f, 0.15f, 0.19f)
-                        : new Color(0.12f, 0.12f, 0.16f));
+                if (!c.Alive) continue;
+                var action = SimplePlan(c);
+                if (action != null) actions.Add(action);
+            }
+
+            if (actions.Count == 0)
+            {
+                _statusLine = "没有可执行的动作";
+                return;
+            }
+
+            var result = ActionRoundResolver.Resolve(_state, actions, _round);
+            _round++;
+
+            SyncUnits();
+            _rangeCells.Clear();
+
+            _statusLine = string.Join("   ·   ", result.Log);
+            if (_statusLine.Length > 220) _statusLine = _statusLine.Substring(0, 220) + "…";
+
+            RefreshCells();
+        }
+
+        /// <summary>够得着就打，够不着就朝最近的人走</summary>
+        private PlannedAction SimplePlan(Combatant c)
+        {
+            var target = NearestEnemy(c);
+            if (target == null) return null;
+
+            var profile = c.Def.BasicAttack;
+
+            if (Directions.TryFromOffset(target.Pos.X - c.Pos.X, target.Pos.Y - c.Pos.Y, out var toward))
+            {
+                var cells = AttackResolver.ResolveShape(c.Pos, toward, profile, _state.Map);
+                for (int i = 0; i < cells.Count; i++)
+                {
+                    if (cells[i] == target.Pos)
+                    {
+                        return new PlannedAction
+                        {
+                            Actor = c,
+                            Card = CardLibrary.Attack,
+                            Facing = toward,
+                            Priority = ActionPriority.Attack
+                        };
+                    }
+                }
+
+                return new PlannedAction
+                {
+                    Actor = c,
+                    Card = CardLibrary.Move,
+                    Facing = toward,
+                    Priority = ActionPriority.Move
+                };
+            }
+
+            return null;
+        }
+
+        private Combatant NearestEnemy(Combatant self)
+        {
+            Combatant best = null;
+            int bestD = int.MaxValue;
+
+            foreach (var other in _state.Combatants)
+            {
+                if (!other.Alive || other.Id == self.Id) continue;
+                int d = self.Pos.ChebyshevDistance(other.Pos);
+                if (d < bestD)
+                {
+                    bestD = d;
+                    best = other;
+                }
+            }
+
+            return best;
+        }
+
+        private void SyncUnits()
+        {
+            foreach (var c in _state.Combatants)
+            {
+                if (!_unitObjects.TryGetValue(c.Id, out var go)) continue;
+                go.transform.position = World(c.Pos);
+
+                var sr = go.GetComponent<SpriteRenderer>();
+                if (sr != null)
+                {
+                    var color = UnitColors[(c.Id - 1) % UnitColors.Length];
+                    sr.color = c.Alive ? color : new Color(color.r * 0.35f, color.g * 0.35f, color.b * 0.35f, 0.5f);
+                }
             }
         }
 
+        private void RefreshCells()
+        {
+            foreach (var kv in _cellRenderers)
+            {
+                int key = kv.Key;
+                Color color;
+
+                if (key == Key(_selected))
+                    color = new Color(0.40f, 0.40f, 0.55f);
+                else if (_rangeCells.Contains(key))
+                    color = new Color(0.52f, 0.26f, 0.28f);
+                else if ((key % Size + key / Size) % 2 == 0)
+                    color = new Color(0.15f, 0.15f, 0.19f);
+                else
+                    color = new Color(0.12f, 0.12f, 0.16f);
+
+                kv.Value.color = color;
+            }
+        }
+
+        private GUIStyle _labelStyle;
+        private GUIStyle _unitStyle;
+
         private void OnGUI()
         {
-            var style = new GUIStyle(GUI.skin.label)
+            if (_labelStyle == null)
             {
-                fontSize = 18,
-                normal = { textColor = new Color(0.85f, 0.85f, 0.92f) }
-            };
+                _labelStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontSize = 18,
+                    normal = { textColor = new Color(0.85f, 0.85f, 0.92f) }
+                };
 
-            GUI.Label(new Rect(16, 12, 700, 28), "天启：梦之乡 · 棋盘原型", style);
-            GUI.Label(new Rect(16, 40, 700, 28), _statusLine, style);
-            GUI.Label(new Rect(16, 68, 700, 28), "点击任意格子查看", style);
+                _unitStyle = new GUIStyle(GUI.skin.label)
+                {
+                    fontSize = 11,
+                    alignment = TextAnchor.MiddleCenter,
+                    normal = { textColor = new Color(0.9f, 0.9f, 0.95f) }
+                };
+            }
+
+            GUI.Label(new Rect(16, 12, 900, 28), "天启：梦之乡 · 棋盘原型", _labelStyle);
+            GUI.Label(new Rect(16, 40, 900, 28), _statusLine, _labelStyle);
+            GUI.Label(new Rect(16, 68, 900, 28), $"第 {_round} 行动轮    点击单位看攻击范围（红），按 R 推演一轮", _labelStyle);
+
+            DrawUnitBars();
+        }
+
+        private void DrawUnitBars()
+        {
+            var cam = Camera.main;
+            if (cam == null || _state == null) return;
+
+            foreach (var c in _state.Combatants)
+            {
+                var screen = cam.WorldToScreenPoint(World(c.Pos) + new Vector3(0f, 0.55f, 0f));
+                float x = screen.x - 26f;
+                float y = Screen.height - screen.y;
+
+                GUI.color = new Color(0.08f, 0.08f, 0.1f, 0.95f);
+                GUI.DrawTexture(new Rect(x, y, 52, 7), Texture2D.whiteTexture);
+
+                float ratio = Mathf.Clamp01((float)c.Hp / Mathf.Max(1, c.Panel.MaxHp));
+                GUI.color = c.Alive
+                    ? Color.Lerp(new Color(0.9f, 0.35f, 0.3f), new Color(0.4f, 0.85f, 0.5f), ratio)
+                    : new Color(0.35f, 0.35f, 0.35f);
+                GUI.DrawTexture(new Rect(x + 1, y + 1, 50f * ratio, 5), Texture2D.whiteTexture);
+
+                GUI.color = Color.white;
+                GUI.Label(new Rect(x - 12f, y + 8f, 76f, 16f), $"{c.Def.Name} {c.Hp}", _unitStyle);
+            }
         }
 
         private static int Key(GridPos p) => p.Y * Size + p.X;
