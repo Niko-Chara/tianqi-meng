@@ -20,6 +20,10 @@ namespace Tianqi.Client
         private const int PlayerId = 1;
         private const int SmallRoundsPerBig = 5;
 
+        /// <summary>手牌区左右留给槽位面板 / 开打按钮的宽度</summary>
+        private const float HandLeftReserve = 210f;
+        private const float HandRightReserve = 200f;
+
         private BattleState _state;
         private Combatant _player;
         private Sprite _cellSprite;
@@ -77,6 +81,13 @@ namespace Tianqi.Client
 
         /// <summary>卡框贴图：key 是类别，折叠态 key 直接是类别，展开态加 _full</summary>
         private readonly Dictionary<string, Texture2D> _cardTex = new Dictionary<string, Texture2D>();
+
+        /// <summary>手牌动画：当前横坐标和目标坐标，按牌下标一一对应</summary>
+        private readonly List<float> _handAnimX = new List<float>();
+        private readonly List<float> _handTargetX = new List<float>();
+
+        /// <summary>选中牌的展开程度：0 折叠，1 整张</summary>
+        private float _handOpen;
 
         /// <summary>最近的结算记录，右上角滚动显示</summary>
         private readonly List<string> _logLines = new List<string>();
@@ -415,6 +426,9 @@ namespace Tianqi.Client
             _playerPlan = new List<PlannedAction>();
             _pendingCard = null;
             _pendingIndex = -1;
+            _handOpen = 0f;
+            _handAnimX.Clear();
+            _handTargetX.Clear();
             _moveCells.Clear();
             _committing = true;
             _hintLine = "";
@@ -629,6 +643,8 @@ namespace Tianqi.Client
 
             if (_phase != Phase.Battle || _gameOver) return;
 
+            TickHandAnimation();
+
             // 弹反在等玩家定方向：点格子选朝向，Esc 用默认朝向
             if (_awaitCounter != null)
             {
@@ -795,6 +811,7 @@ namespace Tianqi.Client
 
             _pendingCard = card;
             _pendingIndex = index;
+            _handOpen = 0f;
             _selected = GridPos.Invalid;
             _rangeCells.Clear();
             RebuildMoveHints(card);
@@ -833,6 +850,7 @@ namespace Tianqi.Client
 
             _pendingCard = null;
             _pendingIndex = -1;
+            _handOpen = 0f;
             _moveCells.Clear();
 
             if (_previewActive)
@@ -851,6 +869,7 @@ namespace Tianqi.Client
         {
             _pendingCard = null;
             _pendingIndex = -1;
+            _handOpen = 0f;
             _moveCells.Clear();
 
             if (_previewActive)
@@ -1258,6 +1277,9 @@ namespace Tianqi.Client
             _floats.Clear();
             _logLines.Clear();
             _rangeCells.Clear();
+            _handOpen = 0f;
+            _handAnimX.Clear();
+            _handTargetX.Clear();
             _skillPicked = new bool[3];
             System.Array.Clear(_alloc, 0, _alloc.Length);
             _pointsLeft = TotalPoints;
@@ -1521,47 +1543,48 @@ namespace Tianqi.Client
 
             if (!_committing || !_player.Alive) return;
 
-            float h = Mathf.Clamp(Screen.height * 0.185f, 124f, 176f);
-            float w = Mathf.Round(h * 0.70f);
-            float gap = Mathf.Clamp(Screen.width * 0.006f, 6f, 12f);
-
             int count = _player.Hand.Count;
+            float avail = Screen.width - HandLeftReserve - HandRightReserve;
 
-            // 左边留给槽位面板，右边留给开打按钮
-            const float leftReserve = 210f;
-            const float rightReserve = 200f;
-            float avail = Screen.width - leftReserve - rightReserve;
+            int layoutSel = _pendingIndex;
+            if (layoutSel < 0 || layoutSel >= count) layoutSel = -1;
 
-            // 牌多时不能横向压扁卡框（卡框是固定比例），改把整张牌缩小
-            if (count > 0 && count * w + (count - 1) * gap > avail)
+            float h, w, fullW;
+            var targets = new float[count];
+            ComputeHandLayout(count, avail, layoutSel, out h, out w, out fullW, targets);
+
+            // 目标横坐标同步给 Update 里的平滑动画；数量变了就直接贴过去
+            if (_handAnimX.Count != count || _handTargetX.Count != count)
             {
-                w = Mathf.Max(64f, (avail - (count - 1) * gap) / count);
-                h = Mathf.Max(91f, w / 0.70f);
-                w = Mathf.Round(h * 0.70f);
+                _handAnimX.Clear();
+                _handTargetX.Clear();
+                for (int i = 0; i < count; i++)
+                {
+                    _handAnimX.Add(targets[i]);
+                    _handTargetX.Add(targets[i]);
+                }
+            }
+            else
+            {
+                for (int i = 0; i < count; i++) _handTargetX[i] = targets[i];
             }
 
-            float total = count * w + Mathf.Max(0, count - 1) * gap;
-            float startX = leftReserve + (avail - total) * 0.5f;
             float y = Screen.height - 16f - h;
 
-            // 悬停判定要连抬起来的那一截一起算，否则鼠标停在顶端会来回抖
+            // 手牌变高后把棋盘收进手牌上方
+            FitBattleCamera(h);
+
+            // 重叠时右边的牌压住左边的牌，点中谁按最上面那张算
             var mouse = Event.current.mousePosition;
             int hovered = -1;
-            for (int i = 0; i < count; i++)
+            for (int i = count - 1; i >= 0; i--)
             {
-                if (new Rect(startX + i * (w + gap), y - 16f, w, h + 16f).Contains(mouse))
+                float cw = i == layoutSel ? w + (fullW - w) * _handOpen : w;
+                if (new Rect(_handAnimX[i], y, cw, h).Contains(mouse))
                 {
                     hovered = i;
                     break;
                 }
-            }
-
-            // 选中的牌会展开，展开区域里的鼠标不算悬停到下面的牌
-            int selectedAtStart = _pendingIndex;
-            if (selectedAtStart >= 0 && selectedAtStart < count)
-            {
-                var hoverOpen = OpenCardRect(startX, y, w, h, gap, selectedAtStart);
-                if (hoverOpen.Contains(mouse) || hovered == selectedAtStart) hovered = -1;
             }
 
             var slotRect = new Rect(16f, y + h * 0.5f - 46f, 178f, 92f);
@@ -1570,49 +1593,36 @@ namespace Tianqi.Client
 
             DrawPlanStrip(y - 34f);
 
-            bool clickHandled = false;
-
             for (int i = 0; i < count; i++)
             {
-                if (i == selectedAtStart) continue;
-
                 var card = _player.Hand[i];
-                var rect = new Rect(startX + i * (w + gap), y, w, h);
-                if (i == hovered) rect.y -= 8f;
+                float x = _handAnimX[i];
+                bool selected = i == layoutSel;
 
-                DrawCardFace(rect, card, false);
-
-                // 判定框用画出来的实际位置，抬起来的部分也要算进去
-                _uiBlockers.Add(new Rect(rect.x, rect.y, rect.width, rect.height));
+                if (selected && _handOpen > 0f)
+                {
+                    float visibleW = w + (fullW - w) * _handOpen;
+                    GUI.BeginGroup(new Rect(x, y, visibleW, h));
+                    DrawCardFace(new Rect(0f, 0f, fullW, h), card, true);
+                    GUI.EndGroup();
+                    _uiBlockers.Add(new Rect(x, y, visibleW, h));
+                }
+                else
+                {
+                    DrawCardFace(new Rect(x, y, w, h), card, false);
+                    _uiBlockers.Add(new Rect(x, y, w, h));
+                }
 
                 if (i == hovered && Event.current.type == EventType.MouseDown && Event.current.button == 0)
                 {
                     OnCardClicked(card, i);
-                    Event.current.Use();
-                    clickHandled = true;
-                }
-            }
-
-            // 选中的牌放最后画，展开成整张盖在别的牌上面
-            int showIndex = _pendingIndex;
-            if (showIndex >= 0 && showIndex < count)
-            {
-                var open = OpenCardRect(startX, y, w, h, gap, showIndex);
-                DrawCardFace(open, _player.Hand[showIndex], true);
-                _uiBlockers.Add(open);
-
-                if (!clickHandled && open.Contains(mouse) &&
-                    Event.current.type == EventType.MouseDown && Event.current.button == 0)
-                {
-                    OnCardClicked(_player.Hand[showIndex], showIndex);
                     Event.current.Use();
                 }
             }
 
             if (hovered >= 0 && hovered < count && hovered != _pendingIndex)
             {
-                var baseRect = new Rect(startX + hovered * (w + gap), y, w, h);
-                DrawCardPreview(baseRect, _player.Hand[hovered]);
+                DrawCardPreview(new Rect(_handAnimX[hovered], y, w, h), _player.Hand[hovered]);
             }
 
             bool canFire = _pendingCard == null;
@@ -1651,6 +1661,118 @@ namespace Tianqi.Client
                 GUI.Label(new Rect(fireRect.x - 4f, fireRect.y + 64f, 184f, 28f),
                     CardNeedsDirection(_pendingCard) ? "点格子定方向" : "点上面「打出」", _chipStyle);
             }
+        }
+
+        /// <summary>
+        /// 手牌布局：平时互相重叠 10%；选中一张时它占整张宽，其余牌为它让位。
+        /// 牌数多放不下时先加重重叠，还不够才把整手牌缩小。
+        /// </summary>
+        private void ComputeHandLayout(int count, float avail, int sel,
+            out float h, out float w, out float fullW, float[] xs)
+        {
+            h = Mathf.Clamp(Screen.height * 0.21f, 140f, 420f);
+            w = 0f;
+            fullW = 0f;
+
+            for (int attempt = 0; attempt < 24; attempt++)
+            {
+                w = Mathf.Round(h * 0.70f);
+                fullW = w * 2f;
+
+                float restStep = w * 0.90f;
+                if (count > 1 && w + (count - 1) * restStep > avail)
+                    restStep = Mathf.Max(w * 0.15f, (avail - w) / (count - 1));
+
+                bool fits = true;
+                var trial = new float[count];
+
+                if (sel >= 0 && sel < count)
+                {
+                    int left = sel;
+                    int right = count - 1 - sel;
+                    int cW = (left > 0 ? 1 : 0) + (right > 0 ? 1 : 0);
+                    int cStep = Mathf.Max(0, count - 1 - cW);
+                    float fixedW = fullW + cW * w;
+
+                    float selStep = restStep;
+                    if (cStep > 0)
+                        selStep = Mathf.Clamp((avail - fixedW) / cStep, w * 0.15f, restStep);
+
+                    float leftSpan = left > 0 ? w + (left - 1) * selStep : 0f;
+                    float rightSpan = right > 0 ? w + (right - 1) * selStep : 0f;
+                    float total = leftSpan + fullW + rightSpan;
+
+                    if (total > avail + 0.5f) fits = false;
+
+                    float startX = HandLeftReserve + (avail - total) * 0.5f;
+                    for (int i = 0; i < count; i++)
+                    {
+                        if (i < sel) trial[i] = startX + i * selStep;
+                        else if (i == sel) trial[i] = startX + leftSpan;
+                        else trial[i] = startX + leftSpan + fullW + (i - sel - 1) * selStep;
+                    }
+                }
+                else
+                {
+                    float total = count > 0 ? w + Mathf.Max(0, count - 1) * restStep : 0f;
+                    if (total > avail + 0.5f) fits = false;
+
+                    float startX = HandLeftReserve + (avail - total) * 0.5f;
+                    for (int i = 0; i < count; i++) trial[i] = startX + i * restStep;
+                }
+
+                if (fits || h <= 96f || attempt == 23)
+                {
+                    for (int i = 0; i < count && i < xs.Length; i++) xs[i] = trial[i];
+                    return;
+                }
+
+                h *= 0.92f;
+                if (h < 96f) h = 96f;
+            }
+        }
+
+        /// <summary>跟着手牌高度把棋盘收进手牌上方，别让最后一排被挡住</summary>
+        private void FitBattleCamera(float h)
+        {
+            var cam = Camera.main;
+            if (cam == null) return;
+
+            float H = Screen.height;
+            float handTop = 16f + h;
+            float boardBottom = handTop + 40f; // 给「已排」条留位置
+            const float topUi = 96f;
+            float regionHeight = Mathf.Max(120f, H - topUi - boardBottom);
+            const float boardWorldHeight = 6.9f;
+
+            float pixelsPerUnit = regionHeight / boardWorldHeight;
+            float regionCenterFromBottom = (boardBottom + (H - topUi)) * 0.5f;
+
+            cam.orthographic = true;
+            cam.orthographicSize = H / (2f * pixelsPerUnit);
+            cam.transform.position = new Vector3(
+                (Size - 1) * 0.5f,
+                3f - (regionCenterFromBottom - H * 0.5f) / pixelsPerUnit,
+                -10f);
+        }
+
+        /// <summary>手牌位置和选中牌展开程度平滑过渡</summary>
+        private void TickHandAnimation()
+        {
+            if (_player == null)
+            {
+                _handOpen = 0f;
+                return;
+            }
+
+            bool hasSel = _pendingIndex >= 0 && _pendingIndex < _player.Hand.Count;
+            _handOpen = Mathf.MoveTowards(_handOpen, hasSel ? 1f : 0f, Time.deltaTime * 9f);
+
+            if (_handAnimX.Count != _handTargetX.Count) return;
+
+            float k = 1f - Mathf.Exp(-16f * Time.deltaTime);
+            for (int i = 0; i < _handAnimX.Count; i++)
+                _handAnimX[i] = Mathf.Lerp(_handAnimX[i], _handTargetX[i], k);
         }
 
         // ------------------------------------------------------------ 卡牌绘制
