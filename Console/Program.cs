@@ -1233,8 +1233,7 @@ namespace Tianqi.ConsoleApp
                 Check($"距离 {dist} 触发精准攻击", precise);
             }
 
-            // 背对时：飞行物落点是自己脚下，自己脚下也在近战攻击格里，
-            // 按「包含源头」的规则仍然会迎击。这里把这个结果锁住，改动要同步说
+            // 背对时：交点只有近战自己脚下那一格，不算迎击
             var s2 = NewState();
             var back = Spawn(s2, 1, CharacterLibrary.Warrior(), 3, 5, Facing.Down);
             var archer2 = Spawn(s2, 2, CharacterLibrary.Archer(), 3, 3, Facing.Down);
@@ -1247,7 +1246,7 @@ namespace Tianqi.ConsoleApp
             Add(p2, back, CardLibrary.Attack, Facing.Down);
             Add(p2, archer2, CardLibrary.Attack, Facing.Down);
             var r2 = ActionRoundResolver.Resolve(s2, p2, 1);
-            Check("按包含脚下的规则，背对也会迎击", r2.Log.Exists(l => l.Contains("精准")));
+            Check("背对时不迎击", !r2.Log.Exists(l => l.Contains("精准")));
 
             // 攻击是 8 向的，斜着也能打
             var s3 = NewState();
@@ -1262,6 +1261,14 @@ namespace Tianqi.ConsoleApp
             Add(p3, diag, CardLibrary.Attack, Facing.UpRight);
             ActionRoundResolver.Resolve(s3, p3, 1);
             Check("斜向攻击能打中斜角", diagFoe.Hp < diagFoe.Panel.MaxHp);
+
+            // 预览范围跟真实攻击同一套：含自己脚下，沿朝向延伸
+            var s4 = NewState();
+            var pv = Spawn(s4, 1, CharacterLibrary.Warrior(), 3, 5, Facing.Up);
+            var preview = ActionRoundResolver.PreviewCells(s4, pv, CardLibrary.Attack, Facing.Up);
+            Check("预览范围含自己脚下", preview.Contains(pv.Pos));
+            Check("预览范围沿朝向延伸两格", preview.Contains(new GridPos(3, 4)) && preview.Contains(new GridPos(3, 3)));
+            Check("预览范围不会跑到身后", !preview.Contains(new GridPos(3, 6)));
 
             Console.WriteLine();
             Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");

@@ -97,6 +97,10 @@ namespace Tianqi.Client
         /// <summary>弹反时等玩家点格子定方向的攻击，null 表示没在等</summary>
         private PlannedAction _awaitCounter;
 
+        /// <summary>选牌后鼠标移动预览方向，像明日方舟那样能转</summary>
+        private bool _previewActive;
+        private Facing _previewFacing;
+
         /// <summary>当前行动轮的过程文字</summary>
         private readonly List<string> _roundLines = new List<string>();
 
@@ -397,6 +401,7 @@ namespace Tianqi.Client
             _pendingIndex = -1;
             _moveCells.Clear();
             _uiBlockers.Clear();
+            _previewActive = false;
 
             // 收 AI 的动作
             var aiQueues = new Dictionary<int, Queue<PlannedAction>>();
@@ -637,6 +642,9 @@ namespace Tianqi.Client
                 return;
             }
 
+            // 选牌的时候跟鼠标预览方向
+            UpdateCardPreview();
+
             if (Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1))
             {
                 if (_pendingCard != null)
@@ -684,25 +692,21 @@ namespace Tianqi.Client
                     dir = d;
                 }
 
-                // 移动牌把落点一起传下去，点一格就走一格，点两格就走两格
-                GridPos? target = _pendingCard.Kind == CardKind.Move ? (GridPos?)pos : null;
+                var card = _pendingCard;
 
-                bool diagonalOk = _pendingCard.AllowsDiagonalMove || _player.Def.AllowsDiagonalMove;
+                // 移动牌把落点一起传下去，点一格就走一格，点两格就走两格。
+                // 放置类牌也传落点，不然只能放脚下那一格
+                GridPos? target = card.Kind == CardKind.Move || card.Placable != null ? (GridPos?)pos : null;
 
-                if (_pendingCard.Kind == CardKind.Move && !diagonalOk && !Directions.IsOrthogonal(dir))
+                bool diagonalOk = card.AllowsDiagonalMove || _player.Def.AllowsDiagonalMove;
+
+                if (card.Kind == CardKind.Move && !diagonalOk && !Directions.IsOrthogonal(dir))
                 {
                     _statusLine = "斜着走不了。移动只能上下左右，斜向要有角色特性或专门的牌";
                 }
-                else if (SimpleAi.AddCard(_playerPlan, _player, _pendingCard, dir, target))
-                {
-                    _statusLine = $"排入 {_pendingCard.Name}，朝 {dir}，剩余速度 {_player.SpeedLeft}/{_player.EffectiveSpeed}";
-                    _pendingCard = null;
-                    _pendingIndex = -1;
-                    _moveCells.Clear();
-                }
                 else
                 {
-                    _statusLine = "打不出：速度不够，或者槽位占满了";
+                    TryPlanPending(dir, target);
                 }
             }
             else if (occupant == null)
@@ -736,11 +740,47 @@ namespace Tianqi.Client
             _rangeCells.Clear();
             RebuildMoveHints(card);
 
-            _statusLine = card.Kind == CardKind.Move
-                ? $"已选 {card.Name}，点绿格走过去"
-                : $"已选 {card.Name}，点一个格子决定朝向";
+            if (CardNeedsDirection(card))
+            {
+                _statusLine = card.Kind == CardKind.Move
+                    ? $"已选 {card.Name}，鼠标移过去调方向，点绿格走过去"
+                    : $"已选 {card.Name}，鼠标移过去预览方向，点格子打出";
+            }
+            else
+            {
+                _statusLine = $"已选 {card.Name}，点右下角「打出」";
+            }
 
             RefreshCells();
+        }
+
+        /// <summary>把当前选中的牌按这个方向和落点排进去</summary>
+        private bool TryPlanPending(Facing dir, GridPos? target = null)
+        {
+            if (_pendingCard == null || !_committing) return false;
+
+            string name = _pendingCard.Name;
+
+            if (!SimpleAi.AddCard(_playerPlan, _player, _pendingCard, dir, target))
+            {
+                _statusLine = "打不出：速度不够，或者槽位占满了";
+                return false;
+            }
+
+            _pendingCard = null;
+            _pendingIndex = -1;
+            _moveCells.Clear();
+
+            if (_previewActive)
+            {
+                _previewActive = false;
+                _rangeCells.Clear();
+                RestorePlayerFacingBar();
+            }
+
+            _statusLine = $"排入 {name}，朝 {dir}，剩余速度 {_player.SpeedLeft}/{_player.EffectiveSpeed}";
+            RefreshCells();
+            return true;
         }
 
         private void ClearPending(string why)
@@ -748,6 +788,14 @@ namespace Tianqi.Client
             _pendingCard = null;
             _pendingIndex = -1;
             _moveCells.Clear();
+
+            if (_previewActive)
+            {
+                _previewActive = false;
+                _rangeCells.Clear();
+                RestorePlayerFacingBar();
+            }
+
             _statusLine = why;
             RefreshCells();
         }
@@ -788,6 +836,107 @@ namespace Tianqi.Client
                     _moveCells.Add(Key(p));
                 }
             }
+        }
+
+        // ------------------------------------------------------------ 选牌预览
+
+        /// <summary>
+        /// 这张牌要不要先选方向。不要方向的那类（稍息、横扫、增益）走右下角按钮直接打，
+        /// 不跟棋盘点击绑在一起
+        /// </summary>
+        private bool CardNeedsDirection(CardDef card)
+        {
+            if (card == null) return false;
+            if (card.Kind == CardKind.Move || card.Kind == CardKind.Block) return true;
+            if (card.Placable != null) return true;
+
+            var profile = card.OwnAttack ?? _player.Def.BasicAttack;
+            return profile != null && profile.RequiresFacing && card.UsesFacing;
+        }
+
+        /// <summary>
+        /// 选牌后鼠标跟到哪一格，预览就是哪个方向，跟明日方舟拖方向一样。
+        /// 攻击类牌点亮这一朝向会打到的格子，移动牌点亮能走的格子
+        /// </summary>
+        private void UpdateCardPreview()
+        {
+            if (_pendingCard == null || !_committing || _player == null || _state == null)
+            {
+                if (_previewActive)
+                {
+                    _previewActive = false;
+                    _rangeCells.Clear();
+                    RestorePlayerFacingBar();
+                    RefreshCells();
+                }
+                return;
+            }
+
+            Facing dir = _player.Facing;
+
+            var cam = Camera.main;
+            if (cam != null)
+            {
+                var world = cam.ScreenToWorldPoint(Input.mousePosition);
+                int mx = Mathf.RoundToInt(world.x);
+                int my = Size - 1 - Mathf.RoundToInt(world.y);
+
+                if (mx >= 0 && mx < Size && my >= 0 && my < Size)
+                {
+                    var cell = new GridPos(mx, my);
+                    if (cell != _player.Pos &&
+                        Directions.TryFromOffset(cell.X - _player.Pos.X, cell.Y - _player.Pos.Y, out var d))
+                    {
+                        dir = d;
+                    }
+                }
+            }
+
+            // 移动牌斜着走不了的话，预览也保持原方向，别给美术错觉
+            if (_pendingCard.Kind == CardKind.Move
+                && !(_pendingCard.AllowsDiagonalMove || _player.Def.AllowsDiagonalMove)
+                && !Directions.IsOrthogonal(dir))
+            {
+                dir = _player.Facing;
+            }
+
+            _previewFacing = dir;
+            _previewActive = true;
+
+            if (CardNeedsDirection(_pendingCard)) MovePlayerFacingBar(dir);
+
+            _rangeCells.Clear();
+
+            // 攻击类牌才预览覆盖格；稍息、增益、格挡不显示
+            bool previewsAttack = _pendingCard.Kind == CardKind.Attack || _pendingCard.OwnAttack != null;
+            if (previewsAttack)
+            {
+                var cells = ActionRoundResolver.PreviewCells(_state, _player, _pendingCard, dir);
+                for (int i = 0; i < cells.Count; i++)
+                {
+                    if (cells[i] == _player.Pos) continue; // 自己脚下不点亮
+                    _rangeCells.Add(Key(cells[i]));
+                }
+            }
+
+            RefreshCells();
+        }
+
+        /// <summary>把玩家的朝向指示条摆到预览方向</summary>
+        private void MovePlayerFacingBar(Facing facing)
+        {
+            if (!_facingObjects.TryGetValue(PlayerId, out var bar)) return;
+            if (!_unitObjects.TryGetValue(PlayerId, out var unit)) return;
+
+            Directions.ToOffset(facing, out int dx, out int dy);
+            bar.transform.position = unit.transform.position + new Vector3(dx * 0.38f, -dy * 0.38f, 0f);
+            bar.transform.rotation = Quaternion.Euler(0f, 0f, FacingAngle(facing));
+        }
+
+        private void RestorePlayerFacingBar()
+        {
+            if (_player == null) return;
+            MovePlayerFacingBar(_player.Facing);
         }
 
         // ------------------------------------------------------------ 渲染
@@ -1275,6 +1424,19 @@ namespace Tianqi.Client
             var fireRect = new Rect(Screen.width - 16f - 176f, y + h * 0.5f - 30f, 176f, 58f);
             _uiBlockers.Add(fireRect);
 
+            // 不选方向的牌（稍息、横扫、增益）用按钮直接打，不跟棋盘点击绑死。
+            // 这是占位按钮，以后换成正式卡牌交互
+            if (_pendingCard != null && !CardNeedsDirection(_pendingCard))
+            {
+                var playRect = new Rect(fireRect.x, fireRect.y - 42f, 176f, 34f);
+                _uiBlockers.Add(playRect);
+
+                GUI.backgroundColor = new Color(0.52f, 0.42f, 0.74f);
+                if (GUI.Button(playRect, "打出 " + _pendingCard.Name, _buttonStyle))
+                    TryPlanPending(_player.Facing, null);
+                GUI.backgroundColor = Color.white;
+            }
+
             GUI.backgroundColor = canFire
                 ? new Color(0.40f, 0.62f, 0.44f)
                 : new Color(0.26f, 0.28f, 0.26f);
@@ -1291,7 +1453,8 @@ namespace Tianqi.Client
             }
             else if (_pendingCard != null)
             {
-                GUI.Label(new Rect(fireRect.x - 4f, fireRect.y + 64f, 184f, 28f), "先点格子定朝向", _chipStyle);
+                GUI.Label(new Rect(fireRect.x - 4f, fireRect.y + 64f, 184f, 28f),
+                    CardNeedsDirection(_pendingCard) ? "点格子定方向" : "点上面「打出」", _chipStyle);
             }
         }
 

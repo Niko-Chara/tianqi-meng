@@ -213,8 +213,9 @@ namespace Tianqi.Core.Battle
         /// <summary>精准攻击：近战迎击小型飞行物</summary>
         private static void PreciseAttack(AttackInstance projectile, AttackInstance melee)
         {
-            // 近战攻击格含自己脚下，飞行物路径含发射点，两边相交才算迎击
-            if (!Overlaps(projectile.Cells, melee.Cells)) return;
+            // 攻击格和飞行物路径都含源头，所以两者一定会在近战自己脚下相交。
+            // 脚下这一格不算，得真的朝箭头那边挥出去才算迎击
+            if (!OverlapsExcept(projectile.Cells, melee.Cells, melee.Actor.Pos)) return;
 
             if (melee.Damage > projectile.Damage)
             {
@@ -348,6 +349,24 @@ namespace Tianqi.Core.Battle
         }
 
         // ---------------------------------------------------------------- 构建
+
+        /// <summary>
+        /// 预览一张牌按某个朝向打出去的覆盖格。跟真实结算走同一套算法，
+        /// 表现层只管画，不自己算范围
+        /// </summary>
+        public static List<GridPos> PreviewCells(BattleState state, Combatant actor, CardDef card, Facing facing)
+        {
+            var cells = new List<GridPos>();
+            if (state == null || actor == null || card == null) return cells;
+
+            var profile = card.OwnAttack ?? actor.Def.BasicAttack;
+            if (profile == null) return cells;
+
+            if (IsProjectileKind(profile.Kind) && profile.Shape == ShapeKind.Forward)
+                return BuildPath(state, actor.Pos, facing, profile.Distance);
+
+            return AttackResolver.ResolveShape(actor.Pos, facing, profile, state.Map);
+        }
 
         private static AttackInstance BuildAttack(BattleState state, PlannedAction action)
         {
@@ -648,6 +667,18 @@ namespace Tianqi.Core.Battle
         {
             for (int i = 0; i < a.Count; i++)
                 if (b.Contains(a[i])) return true;
+            return false;
+        }
+
+        /// <summary>相交判定，但排除掉某一格。精准攻击用它排除近战自己脚下</summary>
+        private static bool OverlapsExcept(List<GridPos> a, List<GridPos> b, GridPos excluded)
+        {
+            for (int i = 0; i < a.Count; i++)
+            {
+                if (a[i] == excluded) continue;
+                for (int j = 0; j < b.Count; j++)
+                    if (a[i] == b[j]) return true;
+            }
             return false;
         }
 
