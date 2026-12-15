@@ -685,29 +685,53 @@ namespace Tianqi.Client
 
             if (_pendingCard != null && _committing)
             {
+                var card = _pendingCard;
+
+                // 不用选方向的牌只走右下角按钮，棋盘点击不给方向
+                if (!CardNeedsDirection(card))
+                {
+                    _statusLine = $"{card.Name} 不用选方向，点右下角「打出」";
+                    RefreshCells();
+                    return;
+                }
+
+                int ddx = pos.X - _player.Pos.X;
+                int ddy = pos.Y - _player.Pos.Y;
+
                 var dir = _player.Facing;
                 if (pos != _player.Pos &&
-                    Directions.TryFromOffset(pos.X - _player.Pos.X, pos.Y - _player.Pos.Y, out var d))
+                    Directions.TryFromOffset(ddx, ddy, out var d))
                 {
                     dir = d;
                 }
 
-                var card = _pendingCard;
+                // 移动牌和攻击都只有四个正方向：点到斜角就吸到最近的正方向
+                bool moveNeedsSnap = card.Kind == CardKind.Move
+                    && !(card.AllowsDiagonalMove || _player.Def.AllowsDiagonalMove)
+                    && !Directions.IsOrthogonal(dir);
 
-                // 移动牌把落点一起传下去，点一格就走一格，点两格就走两格。
-                // 放置类牌也传落点，不然只能放脚下那一格
-                GridPos? target = card.Kind == CardKind.Move || card.Placable != null ? (GridPos?)pos : null;
+                bool attackNeedsSnap = CardUsesAttackFacing(card)
+                    && !(card.AllowsDiagonalAttack || _player.Def.AllowsDiagonalAttack)
+                    && !Directions.IsOrthogonal(dir);
 
-                bool diagonalOk = card.AllowsDiagonalMove || _player.Def.AllowsDiagonalMove;
+                if (moveNeedsSnap || attackNeedsSnap)
+                    dir = SnapToOrthogonal(ddx, ddy, _player.Facing);
 
-                if (card.Kind == CardKind.Move && !diagonalOk && !Directions.IsOrthogonal(dir))
+                GridPos? target = null;
+
+                if (card.Kind == CardKind.Move)
                 {
-                    _statusLine = "斜着走不了。移动只能上下左右，斜向要有角色特性或专门的牌";
+                    // 落点按实际方向重新算距离，斜角吸到正方向后也不会偏
+                    int dist = Mathf.Max(Mathf.Abs(ddx), Mathf.Abs(ddy));
+                    Directions.ToOffset(dir, out int tdx, out int tdy);
+                    target = _player.Pos.Offset(tdx * dist, tdy * dist);
                 }
-                else
+                else if (card.Placable != null)
                 {
-                    TryPlanPending(dir, target);
+                    target = pos;
                 }
+
+                TryPlanPending(dir, target);
             }
             else if (occupant == null)
             {
@@ -742,9 +766,14 @@ namespace Tianqi.Client
 
             if (CardNeedsDirection(card))
             {
-                _statusLine = card.Kind == CardKind.Move
-                    ? $"已选 {card.Name}，鼠标移过去调方向，点绿格走过去"
-                    : $"已选 {card.Name}，鼠标移过去预览方向，点格子打出";
+                if (card.Kind == CardKind.Move)
+                    _statusLine = $"已选 {card.Name}，鼠标移过去调方向，点绿格走过去";
+                else if (card.Placable != null)
+                    _statusLine = $"已选 {card.Name}，点一个格子放下";
+                else if (card.Kind == CardKind.Block)
+                    _statusLine = $"已选 {card.Name}，鼠标移过去选朝向，点格子举盾";
+                else
+                    _statusLine = $"已选 {card.Name}，鼠标移过去预览方向，点格子打出";
             }
             else
             {
@@ -849,9 +878,38 @@ namespace Tianqi.Client
             if (card == null) return false;
             if (card.Kind == CardKind.Move || card.Kind == CardKind.Block) return true;
             if (card.Placable != null) return true;
+            return CardUsesAttackFacing(card);
+        }
+
+        /// <summary>这张牌的方向是「攻击朝向」吗（移动、格挡、放置不算）</summary>
+        private bool CardUsesAttackFacing(CardDef card)
+        {
+            if (card == null) return false;
+            if (card.Kind == CardKind.Move || card.Kind == CardKind.Block) return false;
+            if (card.Placable != null) return false;
 
             var profile = card.OwnAttack ?? _player.Def.BasicAttack;
             return profile != null && profile.RequiresFacing && card.UsesFacing;
+        }
+
+        /// <summary>
+        /// 攻击只有四个正方向。鼠标斜着指过去，取偏移更大的那个轴。
+        /// 正斜角时优先沿用当前朝向那一轴，免得预览乱跳
+        /// </summary>
+        private static Facing SnapToOrthogonal(int dx, int dy, Facing current)
+        {
+            if (dx == 0 && dy == 0) return current;
+
+            bool horizontal = Mathf.Abs(dx) >= Mathf.Abs(dy);
+
+            if (Mathf.Abs(dx) == Mathf.Abs(dy))
+            {
+                if (current == Facing.Left || current == Facing.Right) horizontal = true;
+                else if (current == Facing.Up || current == Facing.Down) horizontal = false;
+            }
+
+            if (horizontal) return dx > 0 ? Facing.Right : Facing.Left;
+            return dy > 0 ? Facing.Down : Facing.Up;
         }
 
         /// <summary>
@@ -874,6 +932,10 @@ namespace Tianqi.Client
 
             Facing dir = _player.Facing;
 
+            int mdx = 0;
+            int mdy = 0;
+            bool hasCell = false;
+
             var cam = Camera.main;
             if (cam != null)
             {
@@ -884,20 +946,32 @@ namespace Tianqi.Client
                 if (mx >= 0 && mx < Size && my >= 0 && my < Size)
                 {
                     var cell = new GridPos(mx, my);
-                    if (cell != _player.Pos &&
-                        Directions.TryFromOffset(cell.X - _player.Pos.X, cell.Y - _player.Pos.Y, out var d))
+                    if (cell != _player.Pos)
                     {
-                        dir = d;
+                        mdx = cell.X - _player.Pos.X;
+                        mdy = cell.Y - _player.Pos.Y;
+                        hasCell = true;
+
+                        if (Directions.TryFromOffset(mdx, mdy, out var d)) dir = d;
                     }
                 }
             }
 
-            // 移动牌斜着走不了的话，预览也保持原方向，别给美术错觉
+            // 移动牌斜着走不了的话，鼠标斜角也要吸到正方向
             if (_pendingCard.Kind == CardKind.Move
                 && !(_pendingCard.AllowsDiagonalMove || _player.Def.AllowsDiagonalMove)
                 && !Directions.IsOrthogonal(dir))
             {
-                dir = _player.Facing;
+                dir = hasCell ? SnapToOrthogonal(mdx, mdy, _player.Facing) : _player.Facing;
+            }
+
+            // 攻击只有四个正方向：鼠标斜着指过去就吸到最近的正方向
+            if (hasCell
+                && CardUsesAttackFacing(_pendingCard)
+                && !(_pendingCard.AllowsDiagonalAttack || _player.Def.AllowsDiagonalAttack)
+                && !Directions.IsOrthogonal(dir))
+            {
+                dir = SnapToOrthogonal(mdx, mdy, _player.Facing);
             }
 
             _previewFacing = dir;

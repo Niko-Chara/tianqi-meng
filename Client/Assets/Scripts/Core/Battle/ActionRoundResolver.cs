@@ -110,6 +110,13 @@ namespace Tianqi.Core.Battle
                         break;
                     case ActionPriority.Attack:
                     {
+                        // 攻击方向默认只有上下左右四个，斜向攻击要有声明
+                        if (AttackUsesFacing(action) && !AttackFacingAllowed(action))
+                        {
+                            result.Log.Add($"{action.Actor} 想斜向 {action.Facing} 出{action.Card?.Name}，斜向攻击没被声明，这一下没出手");
+                            break;
+                        }
+
                         var inst = BuildAttack(state, action);
                         if (inst != null) bucket.Add(inst);
                         break;
@@ -610,6 +617,23 @@ namespace Tianqi.Core.Battle
             });
 
             result.Log.Add($"{c} 在 {pos} 放下了{def.Name}");
+        }
+
+        /// <summary>这个攻击是否依赖朝向</summary>
+        private static bool AttackUsesFacing(PlannedAction action)
+        {
+            if (action == null || action.Card == null || action.Actor == null) return false;
+
+            var profile = action.Card.OwnAttack ?? action.Actor.Def.BasicAttack;
+            return profile != null && profile.RequiresFacing && action.Card.UsesFacing;
+        }
+
+        /// <summary>朝向能不能用：正交都行，斜向要有角色特性或这张牌声明</summary>
+        private static bool AttackFacingAllowed(PlannedAction action)
+        {
+            if (Directions.IsOrthogonal(action.Facing)) return true;
+            if (action.Card != null && action.Card.AllowsDiagonalAttack) return true;
+            return action.Actor != null && action.Actor.Def != null && action.Actor.Def.AllowsDiagonalAttack;
         }
 
         /// <summary>

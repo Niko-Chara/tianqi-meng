@@ -65,6 +65,12 @@ namespace Tianqi.Core.Cards
         /// </summary>
         public bool AllowsDiagonalMove;
 
+        /// <summary>
+        /// 这张牌声明允许斜向攻击。
+        /// 攻击方向默认只有上下左右四个；斜向攻击属于特殊机制，要明确声明才开
+        /// </summary>
+        public bool AllowsDiagonalAttack;
+
         /// <summary>放置类牌挂的放置物定义</summary>
         public PlacableDef Placable;
 

@@ -1248,7 +1248,7 @@ namespace Tianqi.ConsoleApp
             var r2 = ActionRoundResolver.Resolve(s2, p2, 1);
             Check("背对时不迎击", !r2.Log.Exists(l => l.Contains("精准")));
 
-            // 攻击是 8 向的，斜着也能打
+            // 攻击只有四个正方向，斜向要声明
             var s3 = NewState();
             var diag = Spawn(s3, 1, CharacterLibrary.Warrior(), 3, 5, Facing.Up);
             var diagFoe = Spawn(s3, 2, CharacterLibrary.Archer(), 4, 4, Facing.Down);
@@ -1259,8 +1259,25 @@ namespace Tianqi.ConsoleApp
 
             var p3 = new List<PlannedAction>();
             Add(p3, diag, CardLibrary.Attack, Facing.UpRight);
-            ActionRoundResolver.Resolve(s3, p3, 1);
-            Check("斜向攻击能打中斜角", diagFoe.Hp < diagFoe.Panel.MaxHp);
+            var r3 = ActionRoundResolver.Resolve(s3, p3, 1);
+            Check("斜向攻击没声明就不出手", diagFoe.Hp == diagFoe.Panel.MaxHp);
+            Check("斜向攻击被拒会写原因", r3.Log.Exists(l => l.Contains("斜向攻击没被声明")));
+
+            // 声明了斜向攻击的角色可以
+            var oddDef = Define("odd", "斜打者", 4, 3, AttackProfile.Melee());
+            oddDef.AllowsDiagonalAttack = true;
+            var s3b = NewState();
+            var odd = Spawn(s3b, 1, oddDef, 3, 5, Facing.Up);
+            var oddFoe = Spawn(s3b, 2, CharacterLibrary.Archer(), 4, 4, Facing.Down);
+            odd.OnBigRoundStart();
+            oddFoe.OnBigRoundStart();
+            odd.OnSmallRoundStart();
+            oddFoe.OnSmallRoundStart();
+
+            var p3b = new List<PlannedAction>();
+            Add(p3b, odd, CardLibrary.Attack, Facing.UpRight);
+            ActionRoundResolver.Resolve(s3b, p3b, 1);
+            Check("声明了斜向攻击就能打中斜角", oddFoe.Hp < oddFoe.Panel.MaxHp);
 
             // 预览范围跟真实攻击同一套：含自己脚下，沿朝向延伸
             var s4 = NewState();

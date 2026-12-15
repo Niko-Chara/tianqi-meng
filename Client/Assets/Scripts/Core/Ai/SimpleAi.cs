@@ -46,14 +46,16 @@ namespace Tianqi.Core.Ai
                 var profile = card.OwnAttack;
                 if (profile == null) continue;
                 if (!self.CanPaySpeed(card.SpeedCost)) continue;
-                if (!TryFindFiringDirection(state, self, enemy, profile, out var skillDir)) continue;
+                if (!TryFindFiringDirection(state, self, enemy, profile, out var skillDir,
+                        card.AllowsDiagonalAttack || self.Def.AllowsDiagonalAttack)) continue;
 
                 if (AddCard(list, self, card, skillDir)) break;
             }
 
             var basic = self.Def.BasicAttack;
 
-            if (TryFindFiringDirection(state, self, enemy, basic, out var fireDir))
+            if (TryFindFiringDirection(state, self, enemy, basic, out var fireDir,
+                    self.Def.AllowsDiagonalAttack))
             {
                 AddCard(list, self, CardLibrary.Attack, fireDir);
                 AddCard(list, self, CardLibrary.Attack, fireDir);
@@ -162,13 +164,14 @@ namespace Tianqi.Core.Ai
         }
 
         private static bool TryFindFiringDirection(
-            BattleState state, Combatant self, Combatant enemy, AttackProfile profile, out Facing dir)
+            BattleState state, Combatant self, Combatant enemy, AttackProfile profile, out Facing dir, bool allowDiagonal = false)
         {
             dir = Facing.Up;
             if (profile == null) return false;
 
-            // 攻击是 8 向的，先试直连方向，再挨个扫一圈
-            if (Directions.TryFromOffset(enemy.Pos.X - self.Pos.X, enemy.Pos.Y - self.Pos.Y, out var direct))
+            // 攻击方向只有上下左右四个，斜向要声明过才试
+            if (Directions.TryFromOffset(enemy.Pos.X - self.Pos.X, enemy.Pos.Y - self.Pos.Y, out var direct)
+                && (allowDiagonal || Directions.IsOrthogonal(direct)))
             {
                 var cells = AttackResolver.ResolveShape(self.Pos, direct, profile, state.Map);
                 if (Covers(cells, enemy.Pos))
@@ -181,6 +184,7 @@ namespace Tianqi.Core.Ai
             for (int i = 0; i < 8; i++)
             {
                 var f = (Facing)i;
+                if (!allowDiagonal && !Directions.IsOrthogonal(f)) continue;
 
                 var cells = AttackResolver.ResolveShape(self.Pos, f, profile, state.Map);
                 if (Covers(cells, enemy.Pos))
