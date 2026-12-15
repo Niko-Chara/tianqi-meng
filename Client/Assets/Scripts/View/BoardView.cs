@@ -2171,8 +2171,11 @@ namespace Tianqi.Client
 
             _rangePreviewLegendStyle.fontSize = Mathf.RoundToInt(legendFont);
             _rangePreviewLegendStyle.normal.textColor = new Color(0.70f, 0.74f, 0.84f);
+            string legend = profile.Shape == ShapeKind.Around
+                ? "亮格＝命中　金框＝自己　以自己为中心"
+                : "亮格＝命中　金框＝自己　朝上示意";
             GUI.Label(new Rect(px + pad, gy + gridSize + 8f, panelW - pad * 2f, legendH),
-                "亮格＝命中　金框＝自己　朝上示意", _rangePreviewLegendStyle);
+                legend, _rangePreviewLegendStyle);
         }
 
         /// <summary>
