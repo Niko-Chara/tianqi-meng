@@ -78,6 +78,10 @@ namespace Tianqi.Core.Battle
                 .ToList();
 
             var bucket = new List<AttackInstance>();
+            var moveActions = sorted
+                .Where(a => a.Priority == ActionPriority.Move && a.Actor != null && a.Actor.Alive)
+                .ToList();
+            bool movesResolved = false;
 
             foreach (var action in sorted)
             {
@@ -103,7 +107,12 @@ namespace Tianqi.Core.Battle
                         ResolveBlock(action, actionRound, result);
                         break;
                     case ActionPriority.Move:
-                        ResolveMove(state, action, result);
+                        // 整档一起结算，按轮初占位算终点，不能按编号一个个走
+                        if (!movesResolved)
+                        {
+                            ResolveMoves(state, moveActions, result);
+                            movesResolved = true;
+                        }
                         break;
                     case ActionPriority.Place:
                         ResolvePlace(state, action, actionRound, result);
@@ -316,6 +325,10 @@ namespace Tianqi.Core.Battle
 
                         if (Directions.TryFromOffset(atk.Origin.X - target.Pos.X, atk.Origin.Y - target.Pos.Y, out var back))
                         {
+                            // 弹反也是一次攻击，方向只取四个正方向
+                            if (!Directions.IsOrthogonal(back))
+                                back = Directions.SnapToOrthogonal(atk.Origin.X - target.Pos.X, atk.Origin.Y - target.Pos.Y, target.Facing);
+
                             result.ExtraActions.Add(new PlannedAction
                             {
                                 Actor = target,
@@ -451,6 +464,14 @@ namespace Tianqi.Core.Battle
         private static void ResolveBlock(PlannedAction action, int actionRound, RoundResult result)
         {
             var c = action.Actor;
+
+            // 格挡只能朝上下左右，斜着举盾不成立
+            if (!Directions.IsOrthogonal(action.Facing))
+            {
+                result.Log.Add($"{c} 想斜着举盾（{action.Facing}），格挡只能朝上下左右");
+                return;
+            }
+
             c.IsBlocking = true;
             c.BlockFacing = action.Facing;
             c.BlockCastRound = actionRound;
@@ -458,79 +479,142 @@ namespace Tianqi.Core.Battle
             result.Log.Add($"{c} 举盾，朝向 {action.Facing}");
         }
 
-        private static void ResolveMove(BattleState state, PlannedAction action, RoundResult result)
+        /// <summary>
+        /// 移动档同档同时结算：先按本轮开始时的占位算各自终点，再一起落地。
+        /// 不能按角色编号一个个走，不然先算的人会占住格子，后面的人就被堵住
+        /// </summary>
+        private static void ResolveMoves(BattleState state, List<PlannedAction> moves, RoundResult result)
         {
-            var c = action.Actor;
+            if (moves == null || moves.Count == 0) return;
 
-            // 稍息不算行动：不位移、不改朝向，也不结束格挡。
-            // 它占一个行动轮，作用是把后面的牌往后推，用来错开对手的预判
-            if (action.Card.Kind == CardKind.Rest)
+            var movers = new List<PlannedAction>();
+
+            // 不产生位移的（稍息、增益技能、消耗牌）先各自处理
+            foreach (var action in moves)
             {
-                result.Log.Add($"{c} 稍息，本行动轮不产生位移");
-                return;
+                var c = action.Actor;
+
+                // 稍息不算行动：不位移、不改朝向，也不结束格挡。
+                // 它占一个行动轮，作用是把后面的牌往后推，用来错开对手的预判
+                if (action.Card.Kind == CardKind.Rest)
+                {
+                    result.Log.Add($"{c} 稍息，本行动轮不产生位移");
+                    continue;
+                }
+
+                c.IsBlocking = false; // 自己一旦行动，格挡结束
+
+                // 增益类技能：不产生位移，只挂状态或标记
+                if (action.Card.Kind == CardKind.Skill
+                    && action.Card.OwnAttack == null
+                    && action.Card.Placable == null)
+                {
+                    if (action.Card.SelfStatus != null) c.AddStatus(action.Card.SelfStatus);
+                    if (action.Card.ChargesOnAttack) c.ChargeAttack = true;
+                    c.Facing = action.Facing;
+                    result.Log.Add($"{c} 使用{action.Card.Name}");
+                    continue;
+                }
+
+                // 增益类消耗牌归在移动档，但不产生位移
+                if (action.Card.Kind == CardKind.Consumable)
+                {
+                    result.Log.Add($"{c} 使用{action.Card.Name}，本行动轮不产生位移");
+                    continue;
+                }
+
+                movers.Add(action);
             }
 
-            c.IsBlocking = false; // 自己一旦行动，格挡结束
+            if (movers.Count == 0) return;
 
-            // 增益类技能：不产生位移，只挂状态或标记
-            if (action.Card.Kind == CardKind.Skill
-                && action.Card.OwnAttack == null
-                && action.Card.Placable == null)
+            // 本轮开始时的占位，作为障碍。算路径时所有人都在原地
+            var occupied = new HashSet<GridPos>();
+            foreach (var c in state.Combatants)
+                if (c.Alive) occupied.Add(c.Pos);
+
+            var from = new Dictionary<int, GridPos>();
+            var to = new Dictionary<int, GridPos>();
+            var refused = new HashSet<int>();
+
+            foreach (var action in movers)
             {
-                if (action.Card.SelfStatus != null) c.AddStatus(action.Card.SelfStatus);
-                if (action.Card.ChargesOnAttack) c.ChargeAttack = true;
+                var c = action.Actor;
+                from[c.Id] = c.Pos;
+
+                // 默认只能上下左右走。斜向要角色特性或这张牌明确声明，没声明就只转身不动
+                if (!Directions.IsOrthogonal(action.Facing)
+                    && !action.Card.AllowsDiagonalMove
+                    && !c.Def.AllowsDiagonalMove)
+                {
+                    refused.Add(c.Id);
+                    to[c.Id] = c.Pos;
+                    continue;
+                }
+
+                Directions.ToOffset(action.Facing, out int dx, out int dy);
+
+                int steps = c.Def.MoveDistance > 0 ? c.Def.MoveDistance : 1;
+
+                // 玩家点了具体落点：只走到那儿，不超上限
+                if (action.TargetCell.IsValid)
+                {
+                    int dist = c.Pos.ChebyshevDistance(action.TargetCell);
+                    var onLine = c.Pos.Offset(dx * dist, dy * dist);
+
+                    if (onLine == action.TargetCell && dist > 0 && dist < steps) steps = dist;
+                }
+
+                var pos = c.Pos;
+                for (int i = 0; i < steps; i++)
+                {
+                    var dst = pos.Offset(dx, dy);
+                    if (!state.Map.IsWalkable(dst)) break;
+                    if (occupied.Contains(dst)) break;
+
+                    pos = dst;
+                }
+
+                to[c.Id] = pos;
+            }
+
+            // 两个人走到同一个格子：撞上，都停在自己原位
+            foreach (var a in movers)
+            {
+                foreach (var b in movers)
+                {
+                    if (a.Actor.Id >= b.Actor.Id) continue;
+
+                    var pa = to[a.Actor.Id];
+                    var pb = to[b.Actor.Id];
+                    if (pa == pb && pa != from[a.Actor.Id] && pa != from[b.Actor.Id])
+                    {
+                        to[a.Actor.Id] = from[a.Actor.Id];
+                        to[b.Actor.Id] = from[b.Actor.Id];
+                    }
+                }
+            }
+
+            // 统一落地
+            foreach (var action in movers)
+            {
+                var c = action.Actor;
+                if (!to.TryGetValue(c.Id, out var dest)) continue;
+
+                if (refused.Contains(c.Id))
+                {
+                    c.Facing = action.Facing;
+                    result.Log.Add($"{c} 转向 {action.Facing}，但斜向移动没被声明，原地不动");
+                    continue;
+                }
+
+                var start = from[c.Id];
+                c.Pos = dest;
                 c.Facing = action.Facing;
-                result.Log.Add($"{c} 使用{action.Card.Name}");
-                return;
+
+                if (dest != start) result.Log.Add($"{c} 从 {start} 移动到 {dest}");
+                else result.Log.Add($"{c} 想往 {action.Facing} 移动，没有空间");
             }
-
-            // 增益类消耗牌归在移动档，但不产生位移
-            if (action.Card.Kind == CardKind.Consumable)
-            {
-                result.Log.Add($"{c} 使用{action.Card.Name}，本行动轮不产生位移");
-                return;
-            }
-
-            // 默认只能上下左右走。斜向要角色特性或这张牌明确声明，没声明就只转身不动
-            if (!Directions.IsOrthogonal(action.Facing)
-                && !action.Card.AllowsDiagonalMove
-                && !c.Def.AllowsDiagonalMove)
-            {
-                c.Facing = action.Facing;
-                result.Log.Add($"{c} 转向 {action.Facing}，但斜向移动没被声明，原地不动");
-                return;
-            }
-
-            Directions.ToOffset(action.Facing, out int dx, out int dy);
-
-            int steps = c.Def.MoveDistance > 0 ? c.Def.MoveDistance : 1;
-
-            // 玩家点了具体落点：只走到那儿，不超上限
-            if (action.TargetCell.IsValid)
-            {
-                int dist = c.Pos.ChebyshevDistance(action.TargetCell);
-                var onLine = c.Pos.Offset(dx * dist, dy * dist);
-
-                if (onLine == action.TargetCell && dist > 0 && dist < steps) steps = dist;
-            }
-
-            var from = c.Pos;
-            bool moved = false;
-
-            for (int i = 0; i < steps; i++)
-            {
-                var dst = c.Pos.Offset(dx, dy);
-                if (!state.Map.IsWalkable(dst)) break;
-                if (state.At(dst) != null) break;
-
-                c.Pos = dst;
-                moved = true;
-            }
-
-            c.Facing = action.Facing;
-
-            if (moved) result.Log.Add($"{c} 从 {from} 移动到 {c.Pos}");
-            else result.Log.Add($"{c} 想往 {action.Facing} 移动，没有空间");
         }
 
         /// <summary>冲锋：攻击后移动到本次攻击覆盖的、离自己最远的一格</summary>

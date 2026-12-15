@@ -602,9 +602,11 @@ namespace Tianqi.Client
             // 弹反在等玩家定方向：点格子选朝向，Esc 用默认朝向
             if (_awaitCounter != null)
             {
+                UpdateCounterPreview();
+
                 if (Input.GetKeyDown(KeyCode.Escape) || Input.GetKeyDown(KeyCode.Space))
                 {
-                    _awaitCounter = null;
+                    EndCounterChoice(null);
                 }
                 else if (Input.GetMouseButtonDown(0))
                 {
@@ -620,12 +622,13 @@ namespace Tianqi.Client
                             var cell = new GridPos(cx, cy);
                             if (cell == _player.Pos)
                             {
-                                _awaitCounter = null; // 点自己脚下 = 保持当前朝向
+                                EndCounterChoice(null); // 点自己脚下 = 用默认朝向
                             }
-                            else if (Directions.TryFromOffset(cell.X - _player.Pos.X, cell.Y - _player.Pos.Y, out var cd))
+                            else
                             {
-                                _awaitCounter.Facing = cd;
-                                _awaitCounter = null;
+                                int cdx = cell.X - _player.Pos.X;
+                                int cdy = cell.Y - _player.Pos.Y;
+                                EndCounterChoice(SnapToOrthogonal(cdx, cdy, _player.Facing));
                             }
                         }
                     }
@@ -714,7 +717,9 @@ namespace Tianqi.Client
                     && !(card.AllowsDiagonalAttack || _player.Def.AllowsDiagonalAttack)
                     && !Directions.IsOrthogonal(dir);
 
-                if (moveNeedsSnap || attackNeedsSnap)
+                bool blockNeedsSnap = card.Kind == CardKind.Block && !Directions.IsOrthogonal(dir);
+
+                if (moveNeedsSnap || attackNeedsSnap || blockNeedsSnap)
                     dir = SnapToOrthogonal(ddx, ddy, _player.Facing);
 
                 GridPos? target = null;
@@ -897,20 +902,7 @@ namespace Tianqi.Client
         /// 正斜角时优先沿用当前朝向那一轴，免得预览乱跳
         /// </summary>
         private static Facing SnapToOrthogonal(int dx, int dy, Facing current)
-        {
-            if (dx == 0 && dy == 0) return current;
-
-            bool horizontal = Mathf.Abs(dx) >= Mathf.Abs(dy);
-
-            if (Mathf.Abs(dx) == Mathf.Abs(dy))
-            {
-                if (current == Facing.Left || current == Facing.Right) horizontal = true;
-                else if (current == Facing.Up || current == Facing.Down) horizontal = false;
-            }
-
-            if (horizontal) return dx > 0 ? Facing.Right : Facing.Left;
-            return dy > 0 ? Facing.Down : Facing.Up;
-        }
+            => Directions.SnapToOrthogonal(dx, dy, current);
 
         /// <summary>
         /// 选牌后鼠标跟到哪一格，预览就是哪个方向，跟明日方舟拖方向一样。
@@ -974,6 +966,12 @@ namespace Tianqi.Client
                 dir = SnapToOrthogonal(mdx, mdy, _player.Facing);
             }
 
+            // 格挡也不能斜着
+            if (hasCell && _pendingCard.Kind == CardKind.Block && !Directions.IsOrthogonal(dir))
+            {
+                dir = SnapToOrthogonal(mdx, mdy, _player.Facing);
+            }
+
             _previewFacing = dir;
             _previewActive = true;
 
@@ -996,21 +994,74 @@ namespace Tianqi.Client
             RefreshCells();
         }
 
-        /// <summary>把玩家的朝向指示条摆到预览方向</summary>
-        private void MovePlayerFacingBar(Facing facing)
+        /// <summary>把某个单位的朝向指示条摆到指定方向</summary>
+        private void PlaceFacingBar(int id, Facing facing)
         {
-            if (!_facingObjects.TryGetValue(PlayerId, out var bar)) return;
-            if (!_unitObjects.TryGetValue(PlayerId, out var unit)) return;
+            if (!_facingObjects.TryGetValue(id, out var bar)) return;
+            if (!_unitObjects.TryGetValue(id, out var unit)) return;
 
             Directions.ToOffset(facing, out int dx, out int dy);
             bar.transform.position = unit.transform.position + new Vector3(dx * 0.38f, -dy * 0.38f, 0f);
             bar.transform.rotation = Quaternion.Euler(0f, 0f, FacingAngle(facing));
         }
 
+        private void MovePlayerFacingBar(Facing facing) => PlaceFacingBar(PlayerId, facing);
+
         private void RestorePlayerFacingBar()
         {
             if (_player == null) return;
             MovePlayerFacingBar(_player.Facing);
+        }
+
+        /// <summary>弹反选方向的时候，也把这次弹反的范围画出来</summary>
+        private void UpdateCounterPreview()
+        {
+            if (_awaitCounter == null || _player == null || _state == null) return;
+
+            Facing dir = _awaitCounter.Facing;
+
+            var cam = Camera.main;
+            if (cam != null)
+            {
+                var world = cam.ScreenToWorldPoint(Input.mousePosition);
+                int mx = Mathf.RoundToInt(world.x);
+                int my = Size - 1 - Mathf.RoundToInt(world.y);
+
+                if (mx >= 0 && mx < Size && my >= 0 && my < Size)
+                {
+                    var cell = new GridPos(mx, my);
+
+                    if (cell != _player.Pos)
+                    {
+                        int dx = cell.X - _player.Pos.X;
+                        int dy = cell.Y - _player.Pos.Y;
+                        if (Directions.TryFromOffset(dx, dy, out var d)) dir = d;
+                        if (!Directions.IsOrthogonal(dir)) dir = SnapToOrthogonal(dx, dy, _awaitCounter.Facing);
+                    }
+                }
+            }
+
+            _rangeCells.Clear();
+
+            var cells = ActionRoundResolver.PreviewCells(_state, _player, _awaitCounter.Card, dir);
+            for (int i = 0; i < cells.Count; i++)
+            {
+                if (cells[i] == _player.Pos) continue;
+                _rangeCells.Add(Key(cells[i]));
+            }
+
+            MovePlayerFacingBar(dir);
+            RefreshCells();
+        }
+
+        private void EndCounterChoice(Facing? dir)
+        {
+            if (dir.HasValue && _awaitCounter != null) _awaitCounter.Facing = dir.Value;
+
+            _awaitCounter = null;
+            _rangeCells.Clear();
+            RestorePlayerFacingBar();
+            RefreshCells();
         }
 
         // ------------------------------------------------------------ 渲染
@@ -1363,6 +1414,9 @@ namespace Tianqi.Client
                     if (!ends.TryGetValue(c.Id, out var to)) continue;
 
                     go.transform.position = Vector3.Lerp(from, to, k);
+
+                    // 朝向条跟着本体一起走，别让它留在原地
+                    PlaceFacingBar(c.Id, c.Facing);
                 }
 
                 yield return null;
@@ -1399,7 +1453,12 @@ namespace Tianqi.Client
 
             foreach (var c in _state.Combatants)
             {
-                var screen = cam.WorldToScreenPoint(World(c.Pos) + new Vector3(0f, 0.55f, 0f));
+                // 血条跟着单位当前的实际位置走，移动动画过程中别提前跳到终点
+                var anchor = _unitObjects.TryGetValue(c.Id, out var unitGo)
+                    ? unitGo.transform.position
+                    : World(c.Pos);
+
+                var screen = cam.WorldToScreenPoint(anchor + new Vector3(0f, 0.55f, 0f));
                 float x = screen.x - 26f;
                 float y = Screen.height - screen.y;
 

@@ -108,5 +108,25 @@ namespace Tianqi.Core.Grid
         /// <summary>是否为正交四向</summary>
         public static bool IsOrthogonal(Facing facing)
             => (FacingTags[(int)facing & 7] & (FacingTags[(int)facing & 7] - 1)) == 0;
+
+        /// <summary>
+        /// 把任意位移吸附到四个正方向之一。
+        /// 取偏移更大的那个轴；正斜角时优先沿用当前朝向那一轴，免得预览乱跳
+        /// </summary>
+        public static Facing SnapToOrthogonal(int dx, int dy, Facing current)
+        {
+            if (dx == 0 && dy == 0) return current;
+
+            bool horizontal = Math.Abs(dx) >= Math.Abs(dy);
+
+            if (Math.Abs(dx) == Math.Abs(dy))
+            {
+                if (current == Facing.Left || current == Facing.Right) horizontal = true;
+                else if (current == Facing.Up || current == Facing.Down) horizontal = false;
+            }
+
+            if (horizontal) return dx > 0 ? Facing.Right : Facing.Left;
+            return dy > 0 ? Facing.Down : Facing.Up;
+        }
     }
 }

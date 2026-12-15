@@ -85,6 +85,9 @@ namespace Tianqi.ConsoleApp
                 case "rest":
                     RunRest();
                     break;
+                case "movesync":
+                    RunMoveSync();
+                    break;
                 case "ai":
                     RunAi();
                     break;
@@ -911,6 +914,16 @@ namespace Tianqi.ConsoleApp
             Check("AI 排出了移动", moveAction != null);
             Check("AI 的移动方向是正交", moveAction != null && Directions.IsOrthogonal(moveAction.Facing));
 
+            // 6 格挡也不能斜着
+            var blockState = NewState();
+            var blocker = Spawn(blockState, 1, Define("blk", "盾兵", 2, 3, AttackProfile.Melee()), 3, 5, Facing.Up);
+            var blockDiag = ResolveMoveOnly(blockState, blocker, CardLibrary.Block, Facing.UpRight, blocker.Pos);
+            Check("斜着举盾不成立", !blocker.IsBlocking);
+            Check("斜举盾有原因说明", blockDiag.Log.Exists(l => l.Contains("格挡只能朝上下左右")));
+
+            var blockOk = ResolveMoveOnly(blockState, blocker, CardLibrary.Block, Facing.Up, blocker.Pos);
+            Check("正方向能举盾", blocker.IsBlocking && blockOk.Log.Exists(l => l.Contains("举盾")));
+
             Console.WriteLine();
             Console.WriteLine($"AI 朝向 {moveAction?.Facing}，起点 (5,5) 目标 (1,1)");
             Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
@@ -1003,6 +1016,59 @@ namespace Tianqi.ConsoleApp
             }
 
             Check("第 2 轮：慢手的攻击才落下来", fast.Hp < fastHp0);
+
+            Console.WriteLine();
+            Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
+        }
+
+        /// <summary>移动档同时结算：两个人同一轮移动，不能按顺序互相堵</summary>
+        private static void RunMoveSync()
+        {
+            // 各走各的：都动
+            var s1 = NewState();
+            var a1 = Spawn(s1, 1, Define("a", "甲", 4, 3, AttackProfile.Melee()), 1, 1, Facing.Right);
+            var b1 = Spawn(s1, 2, Define("b", "乙", 4, 3, AttackProfile.Melee()), 5, 5, Facing.Up);
+            a1.OnBigRoundStart();
+            b1.OnBigRoundStart();
+            a1.OnSmallRoundStart();
+            b1.OnSmallRoundStart();
+
+            var p1 = new List<PlannedAction>();
+            Add(p1, a1, CardLibrary.Move, Facing.Right);
+            Add(p1, b1, CardLibrary.Move, Facing.Up);
+            ActionRoundResolver.Resolve(s1, p1, 1);
+            Check("各走各的：两个人都动了", a1.Pos == new GridPos(2, 1) && b1.Pos == new GridPos(5, 4));
+
+            // 同时走进同一格：撞上，都留在原地
+            var s2 = NewState();
+            var a2 = Spawn(s2, 1, Define("a", "甲", 4, 3, AttackProfile.Melee()), 1, 3, Facing.Right);
+            var b2 = Spawn(s2, 2, Define("b", "乙", 4, 3, AttackProfile.Melee()), 3, 3, Facing.Left);
+            a2.OnBigRoundStart();
+            b2.OnBigRoundStart();
+            a2.OnSmallRoundStart();
+            b2.OnSmallRoundStart();
+
+            var p2 = new List<PlannedAction>();
+            Add(p2, a2, CardLibrary.Move, Facing.Right);
+            Add(p2, b2, CardLibrary.Move, Facing.Left);
+            ActionRoundResolver.Resolve(s2, p2, 1);
+            Check("抢同一格：都停在原地", a2.Pos == new GridPos(1, 3) && b2.Pos == new GridPos(3, 3));
+
+            // 先走的人不该把后走的人堵死：按轮初占位算，谁先谁后结果一样
+            var s3 = NewState();
+            var a3 = Spawn(s3, 1, Define("a", "甲", 4, 3, AttackProfile.Melee()), 2, 1, Facing.Right);
+            var b3 = Spawn(s3, 2, Define("b", "乙", 4, 3, AttackProfile.Melee()), 3, 1, Facing.Right);
+            a3.OnBigRoundStart();
+            b3.OnBigRoundStart();
+            a3.OnSmallRoundStart();
+            b3.OnSmallRoundStart();
+
+            var p3 = new List<PlannedAction>();
+            Add(p3, a3, CardLibrary.Move, Facing.Right);   // 想走进乙的起始格，被挡
+            Add(p3, b3, CardLibrary.Move, Facing.Right);   // 自己往前
+            ActionRoundResolver.Resolve(s3, p3, 1);
+            Check("不能穿过对方的起始格", a3.Pos == new GridPos(2, 1));
+            Check("另一边照常前进", b3.Pos == new GridPos(4, 1));
 
             Console.WriteLine();
             Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");

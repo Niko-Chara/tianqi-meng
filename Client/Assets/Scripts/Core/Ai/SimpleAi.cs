@@ -27,6 +27,13 @@ namespace Tianqi.Core.Ai
             bool canFaceEnemy = Directions.TryFromOffset(
                 enemy.Pos.X - self.Pos.X, enemy.Pos.Y - self.Pos.Y, out guardDir);
 
+            // 格挡只能朝四个正方向，斜着对着敌人时吸到最近的正方向
+            if (canFaceEnemy && !Directions.IsOrthogonal(guardDir))
+            {
+                guardDir = Directions.SnapToOrthogonal(
+                    enemy.Pos.X - self.Pos.X, enemy.Pos.Y - self.Pos.Y, self.Facing);
+            }
+
             // 预判会被打就举盾，朝敌人那个方向。不是每次都挡，留一点不确定性
             if (threatened && canFaceEnemy
                 && self.Hand.Contains(CardLibrary.Block)
