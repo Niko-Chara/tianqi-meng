@@ -107,10 +107,10 @@ namespace Tianqi.Core.Battle
                         ResolveBlock(action, actionRound, result);
                         break;
                     case ActionPriority.Move:
-                        // 整档一起结算，按轮初占位算终点，不能按编号一个个走
+                        // 整档一起结算：按规则一起算终点，不能按编号一个个走
                         if (!movesResolved)
                         {
-                            ResolveMoves(state, moveActions, result);
+                            ResolveMoves(state, moveActions, actionRound, result);
                             movesResolved = true;
                         }
                         break;
@@ -480,10 +480,13 @@ namespace Tianqi.Core.Battle
         }
 
         /// <summary>
-        /// 移动档同档同时结算：先按本轮开始时的占位算各自终点，再一起落地。
-        /// 不能按角色编号一个个走，不然先算的人会占住格子，后面的人就被堵住
+        /// 移动档同档同时结算。
+        /// 规则（2026-12-15 老大拍板）：
+        /// - 对方这轮会离开的格子，可以走过去
+        /// - 多人终点撞同一格：速度高的占，速度一样用稳定伪随机
+        /// 不能按角色编号一个个走，不然先算的人会占住格子
         /// </summary>
-        private static void ResolveMoves(BattleState state, List<PlannedAction> moves, RoundResult result)
+        private static void ResolveMoves(BattleState state, List<PlannedAction> moves, int actionRound, RoundResult result)
         {
             if (moves == null || moves.Count == 0) return;
 
@@ -528,78 +531,96 @@ namespace Tianqi.Core.Battle
 
             if (movers.Count == 0) return;
 
-            // 本轮开始时的占位，作为障碍。算路径时所有人都在原地
-            var occupied = new HashSet<GridPos>();
-            foreach (var c in state.Combatants)
-                if (c.Alive) occupied.Add(c.Pos);
-
-            var from = new Dictionary<int, GridPos>();
-            var to = new Dictionary<int, GridPos>();
             var refused = new HashSet<int>();
+            var moving = new HashSet<int>();
 
             foreach (var action in movers)
             {
                 var c = action.Actor;
-                from[c.Id] = c.Pos;
 
-                // 默认只能上下左右走。斜向要角色特性或这张牌明确声明，没声明就只转身不动
+                // 斜向要角色特性或这张牌明确声明，没声明就只转身不动
                 if (!Directions.IsOrthogonal(action.Facing)
                     && !action.Card.AllowsDiagonalMove
                     && !c.Def.AllowsDiagonalMove)
                 {
                     refused.Add(c.Id);
-                    to[c.Id] = c.Pos;
                     continue;
                 }
 
-                Directions.ToOffset(action.Facing, out int dx, out int dy);
-
-                int steps = c.Def.MoveDistance > 0 ? c.Def.MoveDistance : 1;
-
-                // 玩家点了具体落点：只走到那儿，不超上限
-                if (action.TargetCell.IsValid)
-                {
-                    int dist = c.Pos.ChebyshevDistance(action.TargetCell);
-                    var onLine = c.Pos.Offset(dx * dist, dy * dist);
-
-                    if (onLine == action.TargetCell && dist > 0 && dist < steps) steps = dist;
-                }
-
-                var pos = c.Pos;
-                for (int i = 0; i < steps; i++)
-                {
-                    var dst = pos.Offset(dx, dy);
-                    if (!state.Map.IsWalkable(dst)) break;
-                    if (occupied.Contains(dst)) break;
-
-                    pos = dst;
-                }
-
-                to[c.Id] = pos;
+                moving.Add(c.Id);
             }
 
-            // 两个人走到同一个格子：撞上，都停在自己原位
-            foreach (var a in movers)
-            {
-                foreach (var b in movers)
-                {
-                    if (a.Actor.Id >= b.Actor.Id) continue;
+            var dest = new Dictionary<int, GridPos>();
+            var lost = new Dictionary<int, string>();
 
-                    var pa = to[a.Actor.Id];
-                    var pb = to[b.Actor.Id];
-                    if (pa == pb && pa != from[a.Actor.Id] && pa != from[b.Actor.Id])
+            for (int guard = 0; guard < 32; guard++)
+            {
+                // 本轮要离开的人，他们的起始格算空；不走的人继续挡路
+                var blockers = new HashSet<GridPos>();
+                foreach (var c in state.Combatants)
+                    if (c.Alive && !moving.Contains(c.Id)) blockers.Add(c.Pos);
+
+                dest.Clear();
+                bool changed = false;
+
+                foreach (var action in movers)
+                {
+                    var c = action.Actor;
+                    if (!moving.Contains(c.Id)) continue;
+
+                    var d = ComputeMoveDestination(state, action, blockers);
+                    dest[c.Id] = d;
+
+                    if (d == c.Pos)
                     {
-                        to[a.Actor.Id] = from[a.Actor.Id];
-                        to[b.Actor.Id] = from[b.Actor.Id];
+                        // 被墙或不动的人挡住，这轮走不了，下一轮算障碍
+                        moving.Remove(c.Id);
+                        lost[c.Id] = "没有空间";
+                        changed = true;
                     }
                 }
+
+                if (changed) continue;
+
+                // 终点撞同一格：速度高的占
+                var byCell = new Dictionary<GridPos, List<int>>();
+                foreach (var kv in dest)
+                {
+                    if (!byCell.TryGetValue(kv.Value, out var list))
+                    {
+                        list = new List<int>();
+                        byCell[kv.Value] = list;
+                    }
+
+                    list.Add(kv.Key);
+                }
+
+                bool dropped = false;
+                foreach (var kv in byCell)
+                {
+                    if (kv.Value.Count < 2) continue;
+
+                    var contenders = kv.Value;
+                    contenders.Sort((x, y) => CompareMovePriority(state, actionRound, x, y));
+
+                    for (int i = 1; i < contenders.Count; i++)
+                    {
+                        var loser = contenders[i];
+                        moving.Remove(loser);
+                        lost[loser] = $"终点 {kv.Key} 被更快的人抢了";
+                        dropped = true;
+                    }
+                }
+
+                if (dropped) continue;
+
+                break;
             }
 
             // 统一落地
             foreach (var action in movers)
             {
                 var c = action.Actor;
-                if (!to.TryGetValue(c.Id, out var dest)) continue;
 
                 if (refused.Contains(c.Id))
                 {
@@ -608,13 +629,80 @@ namespace Tianqi.Core.Battle
                     continue;
                 }
 
-                var start = from[c.Id];
-                c.Pos = dest;
                 c.Facing = action.Facing;
 
-                if (dest != start) result.Log.Add($"{c} 从 {start} 移动到 {dest}");
-                else result.Log.Add($"{c} 想往 {action.Facing} 移动，没有空间");
+                if (moving.Contains(c.Id) && dest.TryGetValue(c.Id, out var d) && d != c.Pos)
+                {
+                    var from = c.Pos;
+                    c.Pos = d;
+                    result.Log.Add($"{c} 从 {from} 移动到 {d}");
+                }
+                else
+                {
+                    var why = lost.TryGetValue(c.Id, out var reason) ? reason : "没有空间";
+                    result.Log.Add($"{c} 想往 {action.Facing} 移动，{why}");
+                }
             }
+        }
+
+        /// <summary>终点撞车时比速度，高的占；速度相同用局面算的稳定伪随机</summary>
+        private static int CompareMovePriority(BattleState state, int actionRound, int aId, int bId)
+        {
+            var a = state.Alive(aId);
+            var b = state.Alive(bId);
+            int sa = a != null ? a.EffectiveSpeed : 0;
+            int sb = b != null ? b.EffectiveSpeed : 0;
+
+            int cmp = sb.CompareTo(sa); // 速度高的排前面
+            if (cmp != 0) return cmp;
+
+            return TieBreak(state, actionRound, bId).CompareTo(TieBreak(state, actionRound, aId));
+        }
+
+        /// <summary>稳定伪随机：同一局同一轮同一批人结果固定，回放能复现</summary>
+        private static int TieBreak(BattleState state, int actionRound, int id)
+        {
+            unchecked
+            {
+                int h = state.BigRound * 73856093;
+                h ^= state.SmallRound * 19349663;
+                h ^= actionRound * 83492791;
+                h ^= id * 7919;
+                h ^= h >> 13;
+                h *= 1274126177;
+                h ^= h >> 16;
+                return h;
+            }
+        }
+
+        private static GridPos ComputeMoveDestination(BattleState state, PlannedAction action, HashSet<GridPos> blockers)
+        {
+            var c = action.Actor;
+
+            Directions.ToOffset(action.Facing, out int dx, out int dy);
+
+            int steps = c.Def.MoveDistance > 0 ? c.Def.MoveDistance : 1;
+
+            // 玩家点了具体落点：只走到那儿，不超上限
+            if (action.TargetCell.IsValid)
+            {
+                int dist = c.Pos.ChebyshevDistance(action.TargetCell);
+                var onLine = c.Pos.Offset(dx * dist, dy * dist);
+
+                if (onLine == action.TargetCell && dist > 0 && dist < steps) steps = dist;
+            }
+
+            var pos = c.Pos;
+            for (int i = 0; i < steps; i++)
+            {
+                var dst = pos.Offset(dx, dy);
+                if (!state.Map.IsWalkable(dst)) break;
+                if (blockers.Contains(dst)) break;
+
+                pos = dst;
+            }
+
+            return pos;
         }
 
         /// <summary>冲锋：攻击后移动到本次攻击覆盖的、离自己最远的一格</summary>

@@ -1039,10 +1039,10 @@ namespace Tianqi.ConsoleApp
             ActionRoundResolver.Resolve(s1, p1, 1);
             Check("各走各的：两个人都动了", a1.Pos == new GridPos(2, 1) && b1.Pos == new GridPos(5, 4));
 
-            // 同时走进同一格：撞上，都留在原地
+            // 同时走进同一格：速度高的占
             var s2 = NewState();
-            var a2 = Spawn(s2, 1, Define("a", "甲", 4, 3, AttackProfile.Melee()), 1, 3, Facing.Right);
-            var b2 = Spawn(s2, 2, Define("b", "乙", 4, 3, AttackProfile.Melee()), 3, 3, Facing.Left);
+            var a2 = Spawn(s2, 1, Define("a", "甲", 4, 4, AttackProfile.Melee()), 1, 3, Facing.Right); // 速度 18
+            var b2 = Spawn(s2, 2, Define("b", "乙", 4, 3, AttackProfile.Melee()), 3, 3, Facing.Left);  // 速度 16
             a2.OnBigRoundStart();
             b2.OnBigRoundStart();
             a2.OnSmallRoundStart();
@@ -1052,9 +1052,26 @@ namespace Tianqi.ConsoleApp
             Add(p2, a2, CardLibrary.Move, Facing.Right);
             Add(p2, b2, CardLibrary.Move, Facing.Left);
             ActionRoundResolver.Resolve(s2, p2, 1);
-            Check("抢同一格：都停在原地", a2.Pos == new GridPos(1, 3) && b2.Pos == new GridPos(3, 3));
+            Check("抢同一格：速度高的占下", a2.Pos == new GridPos(2, 3) && b2.Pos == new GridPos(3, 3));
 
-            // 先走的人不该把后走的人堵死：按轮初占位算，谁先谁后结果一样
+            // 速度一样时用稳定伪随机：恰好一个人进去
+            var s2b = NewState();
+            var a2b = Spawn(s2b, 1, Define("a", "甲", 4, 3, AttackProfile.Melee()), 1, 3, Facing.Right);
+            var b2b = Spawn(s2b, 2, Define("b", "乙", 4, 3, AttackProfile.Melee()), 3, 3, Facing.Left);
+            a2b.OnBigRoundStart();
+            b2b.OnBigRoundStart();
+            a2b.OnSmallRoundStart();
+            b2b.OnSmallRoundStart();
+
+            var p2b = new List<PlannedAction>();
+            Add(p2b, a2b, CardLibrary.Move, Facing.Right);
+            Add(p2b, b2b, CardLibrary.Move, Facing.Left);
+            ActionRoundResolver.Resolve(s2b, p2b, 1);
+            bool aWon = a2b.Pos == new GridPos(2, 3);
+            bool bWon = b2b.Pos == new GridPos(2, 3);
+            Check("同速抢一格：恰好一个人进去", aWon != bWon);
+
+            // 对方这轮要离开的格子可以走进去
             var s3 = NewState();
             var a3 = Spawn(s3, 1, Define("a", "甲", 4, 3, AttackProfile.Melee()), 2, 1, Facing.Right);
             var b3 = Spawn(s3, 2, Define("b", "乙", 4, 3, AttackProfile.Melee()), 3, 1, Facing.Right);
@@ -1064,11 +1081,25 @@ namespace Tianqi.ConsoleApp
             b3.OnSmallRoundStart();
 
             var p3 = new List<PlannedAction>();
-            Add(p3, a3, CardLibrary.Move, Facing.Right);   // 想走进乙的起始格，被挡
-            Add(p3, b3, CardLibrary.Move, Facing.Right);   // 自己往前
+            Add(p3, a3, CardLibrary.Move, Facing.Right);   // 走进乙要离开的格子
+            Add(p3, b3, CardLibrary.Move, Facing.Right);   // 乙往前走
             ActionRoundResolver.Resolve(s3, p3, 1);
-            Check("不能穿过对方的起始格", a3.Pos == new GridPos(2, 1));
-            Check("另一边照常前进", b3.Pos == new GridPos(4, 1));
+            Check("对方离开的格子可以走进去", a3.Pos == new GridPos(3, 1));
+            Check("乙自己照常前进", b3.Pos == new GridPos(4, 1));
+
+            // 对方不走，那格子还是挡着
+            var s4 = NewState();
+            var a4 = Spawn(s4, 1, Define("a", "甲", 4, 3, AttackProfile.Melee()), 2, 1, Facing.Right);
+            var b4 = Spawn(s4, 2, Define("b", "乙", 4, 3, AttackProfile.Melee()), 3, 1, Facing.Right);
+            a4.OnBigRoundStart();
+            b4.OnBigRoundStart();
+            a4.OnSmallRoundStart();
+            b4.OnSmallRoundStart();
+
+            var p4 = new List<PlannedAction>();
+            Add(p4, a4, CardLibrary.Move, Facing.Right);
+            ActionRoundResolver.Resolve(s4, p4, 1);
+            Check("对方不动就挡着", a4.Pos == new GridPos(2, 1));
 
             Console.WriteLine();
             Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
