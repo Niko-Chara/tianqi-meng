@@ -75,6 +75,9 @@ namespace Tianqi.Client
         /// <summary>圆角矩形贴图缓存，key 是尺寸打包</summary>
         private readonly Dictionary<long, Texture2D> _roundTex = new Dictionary<long, Texture2D>();
 
+        /// <summary>卡框贴图：key 是类别，折叠态 key 直接是类别，展开态加 _full</summary>
+        private readonly Dictionary<string, Texture2D> _cardTex = new Dictionary<string, Texture2D>();
+
         /// <summary>最近的结算记录，右上角滚动显示</summary>
         private readonly List<string> _logLines = new List<string>();
         private const int MaxLogLines = 14;
@@ -126,6 +129,10 @@ namespace Tianqi.Client
         private GUIStyle _tipStyle;
         private GUIStyle _tipTitleStyle;
         private GUIStyle _chipStyle;
+        private GUIStyle _cardFaceNameStyle;
+        private GUIStyle _cardFaceGlyphStyle;
+        private GUIStyle _cardFaceEffectStyle;
+        private GUIStyle _cardFaceRangeStyle;
 
         private static readonly Color[] UnitColors =
         {
@@ -149,10 +156,33 @@ namespace Tianqi.Client
             _unitSprite = MakeCircleSprite(48);
             _barSprite = MakeSprite();
 
+            LoadCardTextures();
             SetupCamera();
 
             _roster = CharacterLibrary.All();
             _phase = Phase.Setup;
+        }
+
+        /// <summary>卡框 PNG 放 Resources/Cards：card_类别.png 是折叠态，card_类别_full.png 是展开态</summary>
+        private void LoadCardTextures()
+        {
+            _cardTex.Clear();
+
+            string[] keys = { "skill", "hand", "positive", "negative", "consumable" };
+            for (int i = 0; i < keys.Length; i++)
+            {
+                _cardTex[keys[i]] = LoadResourceTexture("Cards/card_" + keys[i]);
+                _cardTex[keys[i] + "_full"] = LoadResourceTexture("Cards/card_" + keys[i] + "_full");
+            }
+        }
+
+        /// <summary>贴图导入成 Sprite 时也要能拿出来画</summary>
+        private static Texture2D LoadResourceTexture(string path)
+        {
+            var tex = Resources.Load<Texture2D>(path);
+            if (tex != null) return tex;
+            var sprite = Resources.Load<Sprite>(path);
+            return sprite != null ? sprite.texture : null;
         }
 
         /// <summary>准备阶段结束，按选择摆好双方开始对局</summary>
@@ -1501,8 +1531,14 @@ namespace Tianqi.Client
             const float leftReserve = 210f;
             const float rightReserve = 200f;
             float avail = Screen.width - leftReserve - rightReserve;
+
+            // 牌多时不能横向压扁卡框（卡框是固定比例），改把整张牌缩小
             if (count > 0 && count * w + (count - 1) * gap > avail)
+            {
                 w = Mathf.Max(64f, (avail - (count - 1) * gap) / count);
+                h = Mathf.Max(91f, w / 0.70f);
+                w = Mathf.Round(h * 0.70f);
+            }
 
             float total = count * w + Mathf.Max(0, count - 1) * gap;
             float startX = leftReserve + (avail - total) * 0.5f;
@@ -1520,22 +1556,31 @@ namespace Tianqi.Client
                 }
             }
 
+            // 选中的牌会展开，展开区域里的鼠标不算悬停到下面的牌
+            int selectedAtStart = _pendingIndex;
+            if (selectedAtStart >= 0 && selectedAtStart < count)
+            {
+                var hoverOpen = OpenCardRect(startX, y, w, h, gap, selectedAtStart);
+                if (hoverOpen.Contains(mouse) || hovered == selectedAtStart) hovered = -1;
+            }
+
             var slotRect = new Rect(16f, y + h * 0.5f - 46f, 178f, 92f);
             _uiBlockers.Add(slotRect);
             DrawSlotPanel(slotRect);
 
             DrawPlanStrip(y - 34f);
 
+            bool clickHandled = false;
+
             for (int i = 0; i < count; i++)
             {
+                if (i == selectedAtStart) continue;
+
                 var card = _player.Hand[i];
                 var rect = new Rect(startX + i * (w + gap), y, w, h);
+                if (i == hovered) rect.y -= 8f;
 
-                bool selected = i == _pendingIndex;
-                if (selected) rect.y -= 14f;
-                else if (i == hovered) rect.y -= 8f;
-
-                DrawCard(rect, card, selected, i == hovered);
+                DrawCardFace(rect, card, false);
 
                 // 判定框用画出来的实际位置，抬起来的部分也要算进去
                 _uiBlockers.Add(new Rect(rect.x, rect.y, rect.width, rect.height));
@@ -1544,10 +1589,27 @@ namespace Tianqi.Client
                 {
                     OnCardClicked(card, i);
                     Event.current.Use();
+                    clickHandled = true;
                 }
             }
 
-            if (hovered >= 0 && hovered < count)
+            // 选中的牌放最后画，展开成整张盖在别的牌上面
+            int showIndex = _pendingIndex;
+            if (showIndex >= 0 && showIndex < count)
+            {
+                var open = OpenCardRect(startX, y, w, h, gap, showIndex);
+                DrawCardFace(open, _player.Hand[showIndex], true);
+                _uiBlockers.Add(open);
+
+                if (!clickHandled && open.Contains(mouse) &&
+                    Event.current.type == EventType.MouseDown && Event.current.button == 0)
+                {
+                    OnCardClicked(_player.Hand[showIndex], showIndex);
+                    Event.current.Use();
+                }
+            }
+
+            if (hovered >= 0 && hovered < count && hovered != _pendingIndex)
             {
                 var baseRect = new Rect(startX + hovered * (w + gap), y, w, h);
                 DrawCardTip(_player.Hand[hovered], baseRect);
@@ -1593,7 +1655,105 @@ namespace Tianqi.Client
 
         // ------------------------------------------------------------ 卡牌绘制
 
-        private void DrawCard(Rect rect, CardDef card, bool selected, bool hovered)
+        private void DrawCardFace(Rect rect, CardDef card, bool open)
+        {
+            bool affordable = _player.CanPaySpeed(card.SpeedCost);
+            bool fits = TryPreviewPattern(_player, card, out var taken);
+            bool playable = affordable && fits;
+
+            string key = CardFrameKey(card);
+            Texture2D tex;
+            if (!_cardTex.TryGetValue(open ? key + "_full" : key, out tex) || tex == null)
+            {
+                DrawCardFallback(rect, card);
+                return;
+            }
+
+            float s = rect.height / 2000f;
+            float k = playable ? 1f : 0.55f;
+            Color accent = CardFrameColor(key);
+
+            GUI.color = playable ? Color.white : new Color(0.5f, 0.5f, 0.55f, 1f);
+            GUI.DrawTexture(rect, tex, ScaleMode.StretchToFill, true);
+            GUI.color = Color.white;
+
+            // 牌型圆
+            var glyphRect = CardRect(rect, s, 120f, 140f, 160f, 160f);
+            _cardFaceGlyphStyle.fontSize = Mathf.Max(7, Mathf.RoundToInt(110f * s));
+            _cardFaceGlyphStyle.normal.textColor = Dim(accent, k);
+            GUI.Label(glyphRect, GlyphOf(card), _cardFaceGlyphStyle);
+
+            // 名字条：字多了自动缩，不硬挤
+            var nameRect = CardRect(rect, s, 350f, 130f, 700f, 180f);
+            int nameFont = Mathf.Max(7, Mathf.RoundToInt(120f * s));
+            float nameWidth = 700f * s - 6f;
+            _cardFaceNameStyle.wordWrap = false;
+            while (nameFont > 6)
+            {
+                _cardFaceNameStyle.fontSize = nameFont;
+                if (_cardFaceNameStyle.CalcSize(new GUIContent(card.Name)).x <= nameWidth) break;
+                nameFont--;
+            }
+            _cardFaceNameStyle.normal.textColor = Dim(new Color(0.96f, 0.97f, 1f), k);
+            GUI.Label(nameRect, card.Name, _cardFaceNameStyle);
+
+            // 速度圆
+            var speedRect = CardRect(rect, s, 1110f, 135f, 170f, 170f);
+            _cardFaceGlyphStyle.fontSize = Mathf.Max(7, Mathf.RoundToInt(100f * s));
+            _cardFaceGlyphStyle.normal.textColor = Dim(accent, k);
+            GUI.Label(speedRect, card.SpeedCost.ToString(), _cardFaceGlyphStyle);
+
+            // 槽位点亮
+            for (int i = 0; i < 4; i++)
+            {
+                if ((taken & (SlotMask)(1 << i)) == 0) continue;
+                var pip = CardRect(rect, s, 514f + i * 100f, 1684f, 72f, 72f);
+                RoundRect(pip, Dim(accent, k), Mathf.Max(1, Mathf.RoundToInt(12f * s)));
+            }
+
+            if (!open) return;
+
+            // 展开态的右半：效果文字、攻击范围、放置/触发范围
+            var lines = DescribeCard(card);
+            var effectRect = CardRect(rect, s, 1560f, 430f, 1080f, 1060f);
+            _cardFaceEffectStyle.fontSize = Mathf.Clamp(Mathf.RoundToInt(96f * s), 7, 18);
+            _cardFaceEffectStyle.normal.textColor = Dim(new Color(0.88f, 0.92f, 1f), k);
+            GUI.Label(effectRect, string.Join("\n", lines.ToArray()), _cardFaceEffectStyle);
+
+            AttackProfile profile = null;
+            if (card.Kind == CardKind.Attack) profile = card.OwnAttack ?? _player.Def.BasicAttack;
+            else if (card.OwnAttack != null) profile = card.OwnAttack;
+            if (profile == null && card.Placable != null) profile = card.Placable.Attack;
+
+            if (profile != null)
+            {
+                var r = CardRect(rect, s, 1520f, 130f, 1160f, 180f);
+                DrawRangePlate(r, AttackKindName(profile.Kind) + " " + ShapeText(profile), accent, k, s);
+            }
+
+            if (card.Placable != null)
+            {
+                var place = CardRect(rect, s, 1520f, 1690f, 560f, 200f);
+                var trigger = CardRect(rect, s, 2120f, 1690f, 560f, 200f);
+                DrawRangePlate(place, $"放置 {card.Placable.PlaceRange} 格", accent, k, s);
+                DrawRangePlate(trigger, $"触发 {card.Placable.TriggerRange} 格", accent, k, s);
+            }
+        }
+
+        private void DrawRangePlate(Rect r, string text, Color accent, float k, float s)
+        {
+            float radius = Mathf.Max(1f, 30f * s);
+            RoundRect(r, Dim(accent, k * 0.85f), Mathf.Max(1, Mathf.RoundToInt(radius)));
+            var inner = new Rect(r.x + 1f, r.y + 1f, r.width - 2f, r.height - 2f);
+            RoundRect(inner, new Color(0.04f, 0.07f, 0.11f, 0.96f), Mathf.Max(1, Mathf.RoundToInt(radius) - 1));
+
+            _cardFaceRangeStyle.fontSize = Mathf.Max(6, Mathf.RoundToInt(86f * s));
+            _cardFaceRangeStyle.normal.textColor = Dim(new Color(0.90f, 0.95f, 1f), k);
+            GUI.Label(r, text, _cardFaceRangeStyle);
+        }
+
+        /// <summary>卡框图丢了也别让手牌消失，退回纯色卡面</summary>
+        private void DrawCardFallback(Rect rect, CardDef card)
         {
             bool affordable = _player.CanPaySpeed(card.SpeedCost);
             bool fits = TryPreviewPattern(_player, card, out var taken);
@@ -1602,18 +1762,11 @@ namespace Tianqi.Client
             float dim = playable ? 1f : 0.45f;
             var kind = KindColor(card.Kind);
 
-            var frame = selected
-                ? new Color(0.97f, 0.80f, 0.36f)
-                : (hovered && playable
-                    ? new Color(0.76f, 0.83f, 0.96f)
-                    : new Color(0.20f, 0.21f, 0.28f));
-
-            RoundRect(rect, frame, 12);
+            RoundRect(rect, new Color(0.20f, 0.21f, 0.28f), 12);
 
             var inner = new Rect(rect.x + 3f, rect.y + 3f, rect.width - 6f, rect.height - 6f);
             RoundRect(inner, Dim(new Color(0.14f, 0.15f, 0.20f), dim), 10);
 
-            // 顶部色带，放大字
             float bh = Mathf.Round(inner.height * 0.40f);
             var banner = new Rect(inner.x + 4f, inner.y + 4f, inner.width - 8f, bh);
             RoundRect(banner, Dim(kind, dim), 8);
@@ -1630,7 +1783,6 @@ namespace Tianqi.Client
             GUI.color = Color.white;
 
             float bottom = inner.yMax - 22f;
-
             GUI.color = new Color(0.74f, 0.76f, 0.86f, playable ? 1f : 0.4f);
             GUI.Label(new Rect(inner.x + 6f, bottom, 38f, 18f), $"{card.SpeedCost}速", _cardSubStyle);
             GUI.color = Color.white;
@@ -1638,8 +1790,42 @@ namespace Tianqi.Client
             var pipArea = new Rect(inner.xMax - 10f - 44f, bottom + 4f, 44f, 12f);
             DrawSlotPips(pipArea, card, taken, dim);
 
-            // 打不出去的牌压暗一层，不用文字解释
             if (!playable) RoundRect(inner, new Color(0.04f, 0.04f, 0.06f, 0.45f), 10);
+        }
+
+        private static string CardFrameKey(CardDef card)
+        {
+            if (card.Emotion == EmotionTag.Positive) return "positive";
+            if (card.Emotion == EmotionTag.Negative) return "negative";
+            if (card.Kind == CardKind.Consumable) return "consumable";
+            if (card.Kind == CardKind.Skill) return "skill";
+            return "hand";
+        }
+
+        private static Color CardFrameColor(string key)
+        {
+            switch (key)
+            {
+                case "skill": return new Color(0.62f, 0.82f, 0.89f);
+                case "positive": return new Color(0.95f, 0.78f, 0.47f);
+                case "negative": return new Color(0.76f, 0.61f, 1f);
+                case "consumable": return new Color(0.35f, 0.84f, 0.66f);
+                default: return new Color(0.77f, 0.80f, 0.84f);
+            }
+        }
+
+        private static Rect CardRect(Rect card, float s, float x, float y, float w, float h)
+            => new Rect(card.x + x * s, card.y + y * s, w * s, h * s);
+
+        /// <summary>选中后展开的整张牌：左边对齐原位置，右边不压到按钮列</summary>
+        private Rect OpenCardRect(float startX, float y, float w, float h, float gap, int index)
+        {
+            float fullW = Mathf.Round(h * 1.4f);
+            float fullX = startX + index * (w + gap);
+            float maxRight = Screen.width - 16f - 176f - 8f;
+            if (fullX + fullW > maxRight) fullX = maxRight - fullW;
+            if (fullX < 16f) fullX = 16f;
+            return new Rect(fullX, y - 14f, fullW, h);
         }
 
         /// <summary>卡面中间那行短说明</summary>
@@ -2103,6 +2289,34 @@ namespace Tianqi.Client
                 alignment = TextAnchor.MiddleCenter,
                 clipping = TextClipping.Clip,
                 normal = { textColor = new Color(0.88f, 0.90f, 0.98f) }
+            };
+
+            _cardFaceNameStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+                clipping = TextClipping.Clip,
+                wordWrap = false
+            };
+
+            _cardFaceGlyphStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+                clipping = TextClipping.Clip
+            };
+
+            _cardFaceEffectStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.UpperLeft,
+                wordWrap = true,
+                clipping = TextClipping.Clip
+            };
+
+            _cardFaceRangeStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                clipping = TextClipping.Clip
             };
         }
 
