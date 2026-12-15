@@ -2,6 +2,7 @@
 
 > 2026-12-15：卡框改成**单张宽卡**（2800×2000，2×），已出线稿 + 五套类别配色，Unity 已接入手牌。
 > KRA 源文件和 `export_cards.py` 都在本目录；桌面 `C:\Users\Chara\Desktop\card\` 还是工作目录。
+> **2026-12-15 19:12 新大范围版 WIP**：桌面 `card\card_lineart_big.kra`、`card_colored_big.kra`、`card_bigrange_demo.kra`，还没导出/接入；当前游戏用的还是本目录这五套旧配色。
 > 本目录的 `C_*` 是旧的 C 梦境版 700×1000 模板，留作历史参考。
 
 ## 当前文件
