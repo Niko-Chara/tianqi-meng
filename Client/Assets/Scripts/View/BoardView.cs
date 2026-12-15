@@ -144,6 +144,8 @@ namespace Tianqi.Client
         private GUIStyle _cardFaceGlyphStyle;
         private GUIStyle _cardFaceEffectStyle;
         private GUIStyle _cardFaceRangeStyle;
+        private GUIStyle _rangePreviewTitleStyle;
+        private GUIStyle _rangePreviewLegendStyle;
 
         private static readonly Color[] UnitColors =
         {
@@ -163,8 +165,8 @@ namespace Tianqi.Client
 
         private void Start()
         {
-            _cellSprite = MakeRoundSprite(48, 9);
-            _unitSprite = MakeCircleSprite(48);
+            _cellSprite = MakeRoundSprite(256, 48);
+            _unitSprite = MakeCircleSprite(256);
             _barSprite = MakeSprite();
 
             LoadCardTextures();
@@ -1620,9 +1622,9 @@ namespace Tianqi.Client
                 }
             }
 
-            if (hovered >= 0 && hovered < count && hovered != _pendingIndex)
+            if (hovered >= 0 && hovered < count)
             {
-                DrawCardPreview(new Rect(_handAnimX[hovered], y, w, h), _player.Hand[hovered]);
+                DrawRangePreview(_player.Hand[hovered]);
             }
 
             bool canFire = _pendingCard == null;
@@ -1843,10 +1845,7 @@ namespace Tianqi.Client
             _cardFaceEffectStyle.normal.textColor = Dim(new Color(0.88f, 0.92f, 1f), k);
             GUI.Label(effectRect, string.Join("\n", lines.ToArray()), _cardFaceEffectStyle);
 
-            AttackProfile profile = null;
-            if (card.Kind == CardKind.Attack) profile = card.OwnAttack ?? _player.Def.BasicAttack;
-            else if (card.OwnAttack != null) profile = card.OwnAttack;
-            if (profile == null && card.Placable != null) profile = card.Placable.Attack;
+            var profile = CardAttackProfile(card);
 
             if (profile != null)
             {
@@ -2062,6 +2061,118 @@ namespace Tianqi.Client
 
                 GUI.Label(rect, a.Card.Name + FacingArrow(a.Facing), _chipStyle);
             }
+        }
+
+        private AttackProfile CardAttackProfile(CardDef card)
+        {
+            if (card == null || _player == null) return null;
+            if (card.Kind == CardKind.Attack) return card.OwnAttack ?? _player.Def.BasicAttack;
+            if (card.OwnAttack != null) return card.OwnAttack;
+            if (card.Placable != null) return card.Placable.Attack;
+            return null;
+        }
+
+        /// <summary>悬停手牌时在屏幕正中画这张牌的攻击范围形状</summary>
+        private void DrawRangePreview(CardDef card)
+        {
+            var profile = CardAttackProfile(card);
+            if (profile == null) return;
+
+            var map = new GridMap(Size, Size);
+            int ox = 3;
+            int oy = 3;
+
+            if (profile.Shape == ShapeKind.Forward)
+            {
+                oy = Mathf.Clamp(3 + (profile.Distance + 1) / 2, 0, Size - 1);
+            }
+            else if (profile.Shape == ShapeKind.Custom && profile.Pattern != null && profile.Pattern.Length > 0)
+            {
+                int minX = 0, maxX = 0, minY = 0, maxY = 0;
+                for (int i = 0; i < profile.Pattern.Length; i++)
+                {
+                    var p = profile.Pattern[i];
+                    if (i == 0)
+                    {
+                        minX = maxX = p.X;
+                        minY = maxY = p.Y;
+                    }
+                    else
+                    {
+                        minX = Mathf.Min(minX, p.X);
+                        maxX = Mathf.Max(maxX, p.X);
+                        minY = Mathf.Min(minY, p.Y);
+                        maxY = Mathf.Max(maxY, p.Y);
+                    }
+                }
+
+                ox = Mathf.Clamp(Mathf.RoundToInt(3f - (minX + maxX) * 0.5f), 0, Size - 1);
+                oy = Mathf.Clamp(Mathf.RoundToInt(3f - (minY + maxY) * 0.5f), 0, Size - 1);
+            }
+
+            var origin = new GridPos(ox, oy);
+            var cells = AttackResolver.ResolveShape(origin, Facing.Up, profile, map);
+            var hit = new HashSet<int>();
+            for (int i = 0; i < cells.Count; i++) hit.Add(cells[i].Y * Size + cells[i].X);
+
+            float cellSize = Mathf.Clamp(Screen.height * 0.045f, 26f, 72f);
+            float gridSize = cellSize * Size;
+            float pad = Mathf.Max(14f, cellSize * 0.35f);
+            float titleFont = Mathf.Clamp(Mathf.RoundToInt(cellSize * 0.42f), 13, 30);
+            float legendFont = Mathf.Clamp(Mathf.RoundToInt(cellSize * 0.26f), 9, 18);
+            float titleH = titleFont + 6f;
+            float legendH = legendFont + 6f;
+
+            float panelW = gridSize + pad * 2f;
+            float panelH = pad * 2f + titleH + legendH + gridSize + 16f;
+            float px = (Screen.width - panelW) * 0.5f;
+            float py = (Screen.height - panelH) * 0.5f;
+            Color accent = CardFrameColor(CardFrameKey(card));
+
+            RoundRect(new Rect(px, py, panelW, panelH), new Color(0.05f, 0.06f, 0.09f, 0.96f), 14);
+            RoundRect(new Rect(px + 4f, py + 4f, panelW - 8f, 3f), accent, 2);
+
+            _rangePreviewTitleStyle.fontSize = Mathf.RoundToInt(titleFont);
+            _rangePreviewTitleStyle.normal.textColor = new Color(0.94f, 0.95f, 1f);
+            GUI.Label(new Rect(px + pad, py + pad, panelW - pad * 2f, titleH),
+                "攻击范围 · " + AttackKindName(profile.Kind) + " " + ShapeText(profile), _rangePreviewTitleStyle);
+
+            float gx = px + pad;
+            float gy = py + pad + titleH + 8f;
+            float cellRadius = Mathf.Max(2f, cellSize * 0.12f);
+
+            for (int r = 0; r < Size; r++)
+            {
+                for (int c = 0; c < Size; c++)
+                {
+                    int key = r * Size + c;
+                    var cr = new Rect(
+                        gx + c * cellSize + 1.5f,
+                        gy + r * cellSize + 1.5f,
+                        cellSize - 3f,
+                        cellSize - 3f);
+
+                    Color fill = hit.Contains(key)
+                        ? new Color(0.72f, 0.30f, 0.30f, 0.95f)
+                        : new Color(0.07f, 0.10f, 0.16f, 0.95f);
+
+                    if (c == ox && r == oy)
+                    {
+                        RoundRect(cr, new Color(0.95f, 0.80f, 0.42f, 1f), Mathf.RoundToInt(cellRadius));
+                        var inner = new Rect(cr.x + 3f, cr.y + 3f, cr.width - 6f, cr.height - 6f);
+                        RoundRect(inner, fill, Mathf.Max(1, Mathf.RoundToInt(cellRadius) - 1));
+                    }
+                    else
+                    {
+                        RoundRect(cr, fill, Mathf.Max(1, Mathf.RoundToInt(cellRadius)));
+                    }
+                }
+            }
+
+            _rangePreviewLegendStyle.fontSize = Mathf.RoundToInt(legendFont);
+            _rangePreviewLegendStyle.normal.textColor = new Color(0.70f, 0.74f, 0.84f);
+            GUI.Label(new Rect(px + pad, gy + gridSize + 8f, panelW - pad * 2f, legendH),
+                "亮格＝命中　金框＝自己　朝上示意", _rangePreviewLegendStyle);
         }
 
         /// <summary>
@@ -2458,6 +2569,19 @@ namespace Tianqi.Client
                 alignment = TextAnchor.MiddleCenter,
                 clipping = TextClipping.Clip
             };
+
+            _rangePreviewTitleStyle = new GUIStyle(GUI.skin.label)
+            {
+                fontStyle = FontStyle.Bold,
+                alignment = TextAnchor.MiddleCenter,
+                clipping = TextClipping.Clip
+            };
+
+            _rangePreviewLegendStyle = new GUIStyle(GUI.skin.label)
+            {
+                alignment = TextAnchor.MiddleCenter,
+                clipping = TextClipping.Clip
+            };
         }
 
         // ------------------------------------------------------------ 工具
@@ -2487,7 +2611,7 @@ namespace Tianqi.Client
 
         private static Sprite MakeSprite()
         {
-            const int n = 8;
+            const int n = 32;
             var tex = new Texture2D(n, n) { filterMode = FilterMode.Point };
             var pixels = new Color[n * n];
             for (int i = 0; i < pixels.Length; i++) pixels[i] = Color.white;
