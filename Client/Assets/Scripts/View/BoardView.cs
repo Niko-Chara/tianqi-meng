@@ -1612,7 +1612,7 @@ namespace Tianqi.Client
             if (hovered >= 0 && hovered < count && hovered != _pendingIndex)
             {
                 var baseRect = new Rect(startX + hovered * (w + gap), y, w, h);
-                DrawCardTip(_player.Hand[hovered], baseRect);
+                DrawCardPreview(baseRect, _player.Hand[hovered]);
             }
 
             bool canFire = _pendingCard == null;
@@ -1939,6 +1939,23 @@ namespace Tianqi.Client
 
                 GUI.Label(rect, a.Card.Name + FacingArrow(a.Facing), _chipStyle);
             }
+        }
+
+        /// <summary>
+        /// 悬停手牌时在牌上方弹一张放大的展开态卡，字才看得清。
+        /// 鼠标离开手牌就消失，不会挡住选目标。
+        /// </summary>
+        private void DrawCardPreview(Rect cardRect, CardDef card)
+        {
+            float ph = Mathf.Clamp(Screen.height * 0.38f, 280f, 600f);
+            float pw = Mathf.Round(ph * 1.4f);
+            float x = Mathf.Clamp(cardRect.center.x - pw * 0.5f, 16f, Screen.width - pw - 16f);
+            float y = Mathf.Max(16f, cardRect.y - ph - 18f);
+            var rect = new Rect(x, y, pw, ph);
+
+            // 轻轻垫一层暗底，和棋盘分开
+            RoundRect(new Rect(rect.x + 8f, rect.y + 8f, rect.width, rect.height), new Color(0f, 0f, 0f, 0.35f), 18);
+            DrawCardFace(rect, card, true);
         }
 
         private void DrawCardTip(CardDef card, Rect cardRect)
