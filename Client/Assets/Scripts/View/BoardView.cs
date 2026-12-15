@@ -1655,7 +1655,7 @@ namespace Tianqi.Client
 
         // ------------------------------------------------------------ 卡牌绘制
 
-        private void DrawCardFace(Rect rect, CardDef card, bool open)
+        private void DrawCardFace(Rect rect, CardDef card, bool open, bool bright = false)
         {
             bool affordable = _player.CanPaySpeed(card.SpeedCost);
             bool fits = TryPreviewPattern(_player, card, out var taken);
@@ -1670,10 +1670,11 @@ namespace Tianqi.Client
             }
 
             float s = rect.height / 2000f;
-            float k = playable ? 1f : 0.55f;
+            bool lit = playable || bright;
+            float k = lit ? 1f : 0.55f;
             Color accent = CardFrameColor(key);
 
-            GUI.color = playable ? Color.white : new Color(0.5f, 0.5f, 0.55f, 1f);
+            GUI.color = lit ? Color.white : new Color(0.5f, 0.5f, 0.55f, 1f);
             GUI.DrawTexture(rect, tex, ScaleMode.StretchToFill, true);
             GUI.color = Color.white;
 
@@ -1955,7 +1956,7 @@ namespace Tianqi.Client
 
             // 轻轻垫一层暗底，和棋盘分开
             RoundRect(new Rect(rect.x + 8f, rect.y + 8f, rect.width, rect.height), new Color(0f, 0f, 0f, 0.35f), 18);
-            DrawCardFace(rect, card, true);
+            DrawCardFace(rect, card, true, true);
         }
 
         private void DrawCardTip(CardDef card, Rect cardRect)
