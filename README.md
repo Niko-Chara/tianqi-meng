@@ -25,7 +25,7 @@ dotnet build .\TianqiCore.csproj
 # 控制台
 dotnet run --project .\Console\TianqiConsole.csproj -- <场景>
 
-# 场景名：duel clash precise collide cross large blast thrown trap skill consume four replay html terrain full fighters shield undo diagonal rest movesync ai emotion precise2 play
+# 场景名：duel clash precise collide cross large blast thrown trap skill consume four replay html terrain full fighters shield undo diagonal rest movesync ai emotion precise2 tagrel play
 ```
 
 ## Unity

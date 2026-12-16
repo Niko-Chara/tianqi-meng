@@ -97,6 +97,9 @@ namespace Tianqi.ConsoleApp
                 case "precise2":
                     RunPrecise2();
                     break;
+                case "tagrel":
+                    RunTagRelative();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -1383,6 +1386,90 @@ namespace Tianqi.ConsoleApp
             Check("预览范围含自己脚下", preview.Contains(pv.Pos));
             Check("预览范围沿朝向延伸两格", preview.Contains(new GridPos(3, 4)) && preview.Contains(new GridPos(3, 3)));
             Check("预览范围不会跑到身后", !preview.Contains(new GridPos(3, 6)));
+
+            Console.WriteLine();
+            Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
+        }
+
+        /// <summary>源格方向标签，以及拼刀/精准的标签相对判定</summary>
+        private static void RunTagRelative()
+        {
+            bool HasClash(Facing aFace, Facing bFace)
+            {
+                var state = NewState();
+                var a = Spawn(state, 1, Define("a", "甲", 4, 3, AttackProfile.Melee()), 3, 3, aFace);
+                var b = Spawn(state, 2, Define("b", "乙", 4, 3, AttackProfile.Melee()), 4, 3, bFace);
+                var actions = new List<PlannedAction>
+                {
+                    new PlannedAction { Actor = a, Card = CardLibrary.Attack, Facing = aFace, Priority = ActionPriority.Attack },
+                    new PlannedAction { Actor = b, Card = CardLibrary.Attack, Facing = bFace, Priority = ActionPriority.Attack }
+                };
+                var res = ActionRoundResolver.Resolve(state, actions, 1);
+                return res.Log.Exists(l => l.Contains("拼刀"));
+            }
+
+            Check("相邻 Forward 面对面，有相对标签，能拼刀", HasClash(Facing.Right, Facing.Left));
+            Check("相邻 Forward 同向，没有相对标签，不拼刀", !HasClash(Facing.Right, Facing.Right));
+
+            RoundResult CastAtSource(bool withBlock, Facing guard, out Combatant victim)
+            {
+                var state = NewState();
+                var caster = Spawn(state, 1, Define("caster", "施法者", 4, 3, AttackProfile.Melee()), 0, 0, Facing.Right);
+                victim = Spawn(state, 2, Define("victim", "目标", 4, 3, AttackProfile.Melee()), 3, 3, Facing.Left);
+                var spell = new CardDef
+                {
+                    Id = "test_spell",
+                    Name = "测试法术",
+                    Kind = CardKind.Attack,
+                    SpeedCost = 0,
+                    UsesFacing = false,
+                    OwnAttack = new AttackProfile
+                    {
+                        Kind = AttackKind.Spell,
+                        Shape = ShapeKind.Around,
+                        Distance = 0,
+                        RequiresFacing = false,
+                        Hit = HitPolicy.All
+                    }
+                };
+
+                var actions = new List<PlannedAction>();
+                if (withBlock)
+                {
+                    actions.Add(new PlannedAction
+                    {
+                        Actor = victim,
+                        Card = CardLibrary.Block,
+                        Facing = guard,
+                        Priority = ActionPriority.Block
+                    });
+                }
+
+                actions.Add(new PlannedAction
+                {
+                    Actor = caster,
+                    Card = spell,
+                    Facing = Facing.Right,
+                    TargetCell = victim.Pos,
+                    Priority = ActionPriority.Attack
+                });
+
+                return ActionRoundResolver.Resolve(state, actions, 1);
+            }
+
+            Facing[] guardFaces = { Facing.Up, Facing.Down, Facing.Left, Facing.Right };
+            for (int i = 0; i < guardFaces.Length; i++)
+            {
+                var guard = guardFaces[i];
+                var res = CastAtSource(true, guard, out var blocked);
+                Check($"法师源格四向标签，{guard} 方向也能格挡", res.Log.Exists(l => l.Contains("格挡成功")));
+                Check($"源格被挡不扣血（{guard}）", blocked.Hp == blocked.Panel.MaxHp);
+                Check($"源格被挡仍能生成弹反（{guard}）", res.ExtraActions.Count == 1);
+            }
+
+            var damageRes = CastAtSource(false, Facing.Up, out var damaged);
+            Check("源格上的目标也吃伤害", damaged.Hp < damaged.Panel.MaxHp);
+            Check("源格命中有攻击事件", damageRes.Attacks.Exists(e => e.From == damaged.Pos && e.To == damaged.Pos));
 
             Console.WriteLine();
             Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");

@@ -193,10 +193,10 @@ namespace Tianqi.Core.Battle
             }
         }
 
-        /// <summary>拼刀：双方都是近战且攻击范围重叠</summary>
+        /// <summary>拼刀：双方都是近战，攻击范围相交，且相交格存在互为反向的方向标签</summary>
         private static void Clash(AttackInstance a, AttackInstance b)
         {
-            if (!Overlaps(a.Cells, b.Cells)) return;
+            if (!HasRelativeTags(a, b)) return;
 
             if (a.Damage > b.Damage)
             {
@@ -226,12 +226,10 @@ namespace Tianqi.Core.Battle
             }
         }
 
-        /// <summary>精准攻击：近战迎击小型飞行物</summary>
+        /// <summary>精准攻击：近战迎击小型飞行物，同样看相交格的方向标签是否相对</summary>
         private static void PreciseAttack(AttackInstance projectile, AttackInstance melee)
         {
-            // 攻击格和飞行物路径都含源头，所以两者一定会在近战自己脚下相交。
-            // 脚下这一格不算，得真的朝箭头那边挥出去才算迎击
-            if (!OverlapsExcept(projectile.Cells, melee.Cells, melee.Actor.Pos)) return;
+            if (!HasRelativeTags(projectile, melee)) return;
 
             if (melee.Damage > projectile.Damage)
             {
@@ -282,7 +280,7 @@ namespace Tianqi.Core.Battle
                 // 投掷物从头顶落下，贴 Z 轴标签，格挡永远对不上
                 var tag = atk.Profile.Kind == AttackKind.Thrown
                     ? DirTag.Over
-                    : AttackResolver.TagsFromOrigin(atk.Origin, hit.Value);
+                    : TagsAt(atk, hit.Value);
                 int dmg = atk.Damage;
 
                 if (result.Immune.Contains(target.Id))
@@ -323,12 +321,8 @@ namespace Tianqi.Core.Battle
                             Blocked = true
                         });
 
-                        if (Directions.TryFromOffset(atk.Origin.X - target.Pos.X, atk.Origin.Y - target.Pos.Y, out var back))
+                        if (TryParryFacing(atk, target, out var back))
                         {
-                            // 弹反也是一次攻击，方向只取四个正方向
-                            if (!Directions.IsOrthogonal(back))
-                                back = Directions.SnapToOrthogonal(atk.Origin.X - target.Pos.X, atk.Origin.Y - target.Pos.Y, target.Facing);
-
                             result.ExtraActions.Add(new PlannedAction
                             {
                                 Actor = target,
@@ -859,23 +853,54 @@ namespace Tianqi.Core.Battle
 
         // ---------------------------------------------------------------- 工具
 
-        private static bool Overlaps(List<GridPos> a, List<GridPos> b)
+        /// <summary>
+        /// 攻击源格没有「源→格」位移，单独给方向标签：
+        /// 攻击者本人在源格时取攻击者朝向；不在时四向都算。
+        /// </summary>
+        private static DirTag TagsAt(AttackInstance atk, GridPos cell)
         {
-            for (int i = 0; i < a.Count; i++)
-                if (b.Contains(a[i])) return true;
+            if (cell != atk.Origin) return AttackResolver.TagsFromOrigin(atk.Origin, cell);
+
+            if (atk.Actor != null && atk.Actor.Pos == atk.Origin)
+                return Directions.ToTags(atk.Actor.Facing);
+
+            return DirTag.Up | DirTag.Down | DirTag.Left | DirTag.Right;
+        }
+
+        /// <summary>攻击范围相交，且至少有一个相交格上双方方向标签存在互为反向的基方向</summary>
+        private static bool HasRelativeTags(AttackInstance a, AttackInstance b)
+        {
+            for (int i = 0; i < a.Cells.Count; i++)
+            {
+                var cell = a.Cells[i];
+                if (!b.Cells.Contains(cell)) continue;
+
+                var ta = TagsAt(a, cell);
+                var tb = TagsAt(b, cell);
+                if ((Directions.OppositeUnion(ta) & tb) != 0) return true;
+            }
+
             return false;
         }
 
-        /// <summary>相交判定，但排除掉某一格。精准攻击用它排除近战自己脚下</summary>
-        private static bool OverlapsExcept(List<GridPos> a, List<GridPos> b, GridPos excluded)
+        /// <summary>
+        /// 弹反方向：正常按源格指向受击者；源格命中源格时没有位移，改用攻击者方向兜底。
+        /// </summary>
+        private static bool TryParryFacing(AttackInstance atk, Combatant target, out Facing facing)
         {
-            for (int i = 0; i < a.Count; i++)
+            int dx = atk.Origin.X - target.Pos.X;
+            int dy = atk.Origin.Y - target.Pos.Y;
+
+            if (dx == 0 && dy == 0 && atk.Actor != null)
             {
-                if (a[i] == excluded) continue;
-                for (int j = 0; j < b.Count; j++)
-                    if (a[i] == b[j]) return true;
+                dx = atk.Actor.Pos.X - target.Pos.X;
+                dy = atk.Actor.Pos.Y - target.Pos.Y;
             }
-            return false;
+
+            if (!Directions.TryFromOffset(dx, dy, out facing)) return false;
+            if (!Directions.IsOrthogonal(facing))
+                facing = Directions.SnapToOrthogonal(dx, dy, target.Facing);
+            return true;
         }
 
         private static bool Contains(List<GridPos> cells, GridPos pos) => cells.Contains(pos);
