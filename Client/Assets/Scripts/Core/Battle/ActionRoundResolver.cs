@@ -277,10 +277,9 @@ namespace Tianqi.Core.Battle
             {
                 var target = hit.Key;
 
-                // 投掷物从头顶落下，贴 Z 轴标签，格挡永远对不上
-                var tag = atk.Profile.Kind == AttackKind.Thrown
-                    ? DirTag.Over
-                    : TagsAt(atk, hit.Value);
+                // 伤害标签和方向标签分开取。灰格先减半，再走格挡
+                var damageTag = DamageTagAt(atk, hit.Value);
+                var dirTag = TagsAt(atk, hit.Value);
                 int dmg = atk.Damage;
 
                 if (result.Immune.Contains(target.Id))
@@ -294,50 +293,70 @@ namespace Tianqi.Core.Battle
                         From = atk.Origin,
                         To = hit.Value,
                         Damage = 0,
+                        Tag = damageTag,
                         Blocked = true
                     });
                     continue;
                 }
 
-                if (!pierceBlock && target.IsBlocking && Directions.CanBlock(tag, target.BlockFacing))
+                if (damageTag == DamageTag.Gray)
                 {
-                    if (target.BlockCastRound == actionRound)
+                    dmg /= 2;
+                    result.Log.Add($"{target} 所在格是灰色标签，伤害减半到 {dmg}");
+                }
+
+                // 触发后攻击穿透格挡，格挡不断；普通攻击没对上就把格挡破掉
+                if (!pierceBlock && target.IsBlocking)
+                {
+                    bool matched = damageTag != DamageTag.Red
+                        && Directions.CanBlock(dirTag, target.BlockFacing);
+
+                    if (matched)
+                    {
+                        if (target.BlockCastRound == actionRound)
+                        {
+                            target.IsBlocking = false;
+                            result.Immune.Add(target.Id);
+                            result.Log.Add($"{target} 格挡成功，完全免伤并向 {atk.Actor} 弹反");
+
+                            // 挡下来算正面，打过去被挡算负面
+                            Mood(target, 1, 0);
+                            Mood(atk.Actor, 0, 1);
+
+                            result.Attacks.Add(new AttackEvent
+                            {
+                                AttackerId = atk.Actor.Id,
+                                TargetId = target.Id,
+                                From = atk.Origin,
+                                To = hit.Value,
+                                Damage = 0,
+                                Tag = damageTag,
+                                Blocked = true
+                            });
+
+                            if (TryParryFacing(atk, target, out var back))
+                            {
+                                result.ExtraActions.Add(new PlannedAction
+                                {
+                                    Actor = target,
+                                    Card = CardLibrary.Counter,
+                                    Facing = back,
+                                    Priority = ActionPriority.Attack,
+                                    IsExtra = true
+                                });
+                            }
+                            continue;
+                        }
+
+                        dmg = dmg / 2;
+                        target.IsBlocking = false;
+                        result.Log.Add($"{target} 格挡生效，伤害减半到 {dmg}");
+                    }
+                    else
                     {
                         target.IsBlocking = false;
-                        result.Immune.Add(target.Id);
-                        result.Log.Add($"{target} 格挡成功，完全免伤并向 {atk.Actor} 弹反");
-
-                        // 挡下来算正面，打过去被挡算负面
-                        Mood(target, 1, 0);
-                        Mood(atk.Actor, 0, 1);
-
-                        result.Attacks.Add(new AttackEvent
-                        {
-                            AttackerId = atk.Actor.Id,
-                            TargetId = target.Id,
-                            From = atk.Origin,
-                            To = hit.Value,
-                            Damage = 0,
-                            Blocked = true
-                        });
-
-                        if (TryParryFacing(atk, target, out var back))
-                        {
-                            result.ExtraActions.Add(new PlannedAction
-                            {
-                                Actor = target,
-                                Card = CardLibrary.Counter,
-                                Facing = back,
-                                Priority = ActionPriority.Attack,
-                                IsExtra = true
-                            });
-                        }
-                        continue;
+                        result.Log.Add($"{target} 的格挡没对上，格挡结束");
                     }
-
-                    dmg = dmg / 2;
-                    target.IsBlocking = false;
-                    result.Log.Add($"{target} 格挡生效，伤害减半到 {dmg}");
                 }
 
                 int absorbed = ApplyDamage(target, dmg, result);
@@ -356,6 +375,7 @@ namespace Tianqi.Core.Battle
                     From = atk.Origin,
                     To = hit.Value,
                     Damage = dmg,
+                    Tag = damageTag,
                     Killed = !target.Alive,
                     ShieldAbsorbed = absorbed
                 });
@@ -859,6 +879,9 @@ namespace Tianqi.Core.Battle
         /// </summary>
         private static DirTag TagsAt(AttackInstance atk, GridPos cell)
         {
+            // 红格贴 Z 轴，没有平面方向标签，天然不参与格挡、拼刀、精准
+            if (DamageTagAt(atk, cell) == DamageTag.Red) return DirTag.Over;
+
             if (cell != atk.Origin) return AttackResolver.TagsFromOrigin(atk.Origin, cell);
 
             if (atk.Actor != null && atk.Actor.Pos == atk.Origin)
@@ -866,6 +889,9 @@ namespace Tianqi.Core.Battle
 
             return DirTag.Up | DirTag.Down | DirTag.Left | DirTag.Right;
         }
+
+        private static DamageTag DamageTagAt(AttackInstance atk, GridPos cell)
+            => AttackResolver.DamageTagAt(atk.Profile, atk.Origin, atk.FacingDir, cell);
 
         /// <summary>攻击范围相交，且至少有一个相交格上双方方向标签存在互为反向的基方向</summary>
         private static bool HasRelativeTags(AttackInstance a, AttackInstance b)
@@ -982,7 +1008,8 @@ namespace Tianqi.Core.Battle
                 Shape = ShapeKind.Around,
                 Distance = 1,
                 Hit = HitPolicy.All,
-                RequiresFacing = false
+                RequiresFacing = false,
+                DefaultDamageTag = source.Profile.DefaultDamageTag
             };
 
             var cells = AttackResolver.ResolveShape(center, Facing.Up, profile, state.Map);

@@ -35,6 +35,6 @@ namespace Tianqi.Core.Battle
             => new Panel(6 + s.Strength, 20 + 4 * s.Constitution, 10 + 2 * s.Agility);
 
         public override string ToString()
-            => $"攻击 {Attack} / 生命 {MaxHp} / 速度 {Speed}";
+            => $"攻击伤害 {Attack} / 生命 {MaxHp} / 速度 {Speed}";
     }
 }

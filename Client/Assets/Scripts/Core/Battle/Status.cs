@@ -13,7 +13,7 @@ namespace Tianqi.Core.Battle
     /// <summary>状态对面板的修正。都是加算，百分比除外</summary>
     public struct StatMod
     {
-        /// <summary>攻击力加成</summary>
+        /// <summary>攻击伤害加成</summary>
         public int Attack;
 
         /// <summary>速度池加成，在大回合开头结算</summary>

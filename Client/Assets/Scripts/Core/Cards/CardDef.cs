@@ -50,7 +50,7 @@ namespace Tianqi.Core.Cards
         /// <summary>技能牌可自带攻击数据，null 表示走角色那套</summary>
         public AttackProfile OwnAttack;
 
-        /// <summary>这张牌造成的额外伤害，加在攻击力之上</summary>
+        /// <summary>这张牌造成的额外伤害，加在攻击伤害之上</summary>
         public int DamageBonus;
 
         /// <summary>打出时给自己挂的状态，用于增益类技能</summary>

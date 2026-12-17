@@ -160,7 +160,8 @@ namespace Tianqi.Core.Battle
                             Shape = ShapeKind.Around,
                             Distance = 1,
                             Hit = HitPolicy.All,
-                            RequiresFacing = false
+                            RequiresFacing = false,
+                            DefaultDamageTag = DamageTag.Red
                         }
                     }
                 },

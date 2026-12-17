@@ -100,6 +100,9 @@ namespace Tianqi.ConsoleApp
                 case "tagrel":
                     RunTagRelative();
                     break;
+                case "damagetag":
+                    RunDamageTag();
+                    break;
                 default:
                     RunDuel();
                     break;
@@ -400,7 +403,7 @@ namespace Tianqi.ConsoleApp
             Summary(state, hero, dummy);
         }
 
-        /// <summary>验证状态修正：攻击力加成、受伤百分比</summary>
+        /// <summary>验证状态修正：攻击伤害加成、受伤百分比</summary>
         private static void RunBuff()
         {
             var state = NewState();
@@ -432,7 +435,7 @@ namespace Tianqi.ConsoleApp
             a.AddStatus(rage);
             b.AddStatus(frail);
 
-            Console.WriteLine($"甲带狂怒，攻击 {a.Panel.Attack} -> {a.EffectiveAttack}");
+            Console.WriteLine($"甲带狂怒，攻击伤害 {a.Panel.Attack} -> {a.EffectiveAttack}");
             Console.WriteLine($"乙带脆弱，受伤系数 {b.DamageTakenPercent}%");
 
             Banner(state);
@@ -587,7 +590,7 @@ namespace Tianqi.ConsoleApp
 
             sb.AppendLine("<div class='units'>");
             foreach (var u in units)
-                sb.AppendLine($"<div>{u.Def.Name} · HP {u.Hp}/{u.Panel.MaxHp} · 攻击 {u.EffectiveAttack} · 位置 {u.Pos}</div>");
+                sb.AppendLine($"<div>{u.Def.Name} · HP {u.Hp}/{u.Panel.MaxHp} · 攻击伤害 {u.EffectiveAttack} · 位置 {u.Pos}</div>");
             sb.AppendLine("</div>");
 
             sb.AppendLine("<h2>逐轮日志</h2><div class='log'>");
@@ -684,7 +687,7 @@ namespace Tianqi.ConsoleApp
             var foe = Spawn(state, 2, foeDef, 3, 1, Facing.Down);
             foe.TryEquip(plate);
 
-            Console.WriteLine($"剑士带利刃，攻击 {hero.Panel.Attack} -> {hero.EffectiveAttack}");
+            Console.WriteLine($"剑士带利刃，攻击伤害 {hero.Panel.Attack} -> {hero.EffectiveAttack}");
             Console.WriteLine($"弓手带铁甲，速度 {foe.Panel.Speed} -> {foe.EffectiveSpeed}");
 
             Banner(state);
@@ -961,7 +964,7 @@ namespace Tianqi.ConsoleApp
 
             int startHp = defender.Hp;
             int full = attacker.EffectiveAttack;
-            Console.WriteLine($"盾兵 HP {startHp}，对手攻 {full}");
+            Console.WriteLine($"盾兵 HP {startHp}，对手攻击伤害 {full}");
 
             var p1 = new List<PlannedAction>();
             Add(p1, defender, CardLibrary.Block, Facing.Up);
@@ -1470,6 +1473,207 @@ namespace Tianqi.ConsoleApp
             var damageRes = CastAtSource(false, Facing.Up, out var damaged);
             Check("源格上的目标也吃伤害", damaged.Hp < damaged.Panel.MaxHp);
             Check("源格命中有攻击事件", damageRes.Attacks.Exists(e => e.From == damaged.Pos && e.To == damaged.Pos));
+
+            Console.WriteLine();
+            Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
+        }
+
+        /// <summary>伤害标签：黑常规、灰减半、红不可格挡不可拼刀；标签逐格、源格也算</summary>
+        private static void RunDamageTag()
+        {
+            var black = AttackProfile.Melee();
+            var blackLong = new AttackProfile
+            {
+                Kind = AttackKind.Melee,
+                Shape = ShapeKind.Forward,
+                Distance = 2,
+                Hit = HitPolicy.First
+            };
+            var grayFront = new AttackProfile
+            {
+                Kind = AttackKind.Melee,
+                Shape = ShapeKind.Forward,
+                Distance = 1,
+                Hit = HitPolicy.First,
+                CellDamageTags = new[] { new CellDamageTag(0, -1, DamageTag.Gray) }
+            };
+            var grayAroundFront = new AttackProfile
+            {
+                Kind = AttackKind.Melee,
+                Shape = ShapeKind.Around,
+                Distance = 1,
+                Hit = HitPolicy.All,
+                CellDamageTags = new[] { new CellDamageTag(0, -1, DamageTag.Gray) }
+            };
+            var red = new AttackProfile
+            {
+                Kind = AttackKind.Melee,
+                Shape = ShapeKind.Forward,
+                Distance = 1,
+                Hit = HitPolicy.First,
+                DefaultDamageTag = DamageTag.Red
+            };
+            var redLong = new AttackProfile
+            {
+                Kind = AttackKind.Melee,
+                Shape = ShapeKind.Forward,
+                Distance = 2,
+                Hit = HitPolicy.First,
+                DefaultDamageTag = DamageTag.Red
+            };
+
+            // 1. 黑格：9 点照常打
+            var s1 = NewState();
+            var a1 = Spawn(s1, 1, Define("a", "甲", 3, 3, black), 3, 4, Facing.Up);
+            var d1 = Spawn(s1, 2, Define("d", "靶子", 1, 3, AttackProfile.Melee()), 3, 3, Facing.Down);
+            int hp1 = d1.Hp;
+            var r1 = ActionRoundResolver.Resolve(s1, new List<PlannedAction>
+            {
+                new PlannedAction { Actor = a1, Card = CardLibrary.Attack, Facing = Facing.Up }
+            }, 1);
+            Check("黑格按原伤害结算（9）", d1.Hp == hp1 - 9);
+            Check("黑格命中事件带黑标签", r1.Attacks.Exists(e => e.TargetId == d1.Id && e.Tag == DamageTag.Black && e.Damage == 9));
+
+            // 2. 灰格：9 减半向下取整成 4
+            var s2 = NewState();
+            var a2 = Spawn(s2, 1, Define("a", "甲", 3, 3, grayFront), 3, 4, Facing.Up);
+            var d2 = Spawn(s2, 2, Define("d", "靶子", 1, 3, AttackProfile.Melee()), 3, 3, Facing.Down);
+            int hp2 = d2.Hp;
+            var r2 = ActionRoundResolver.Resolve(s2, new List<PlannedAction>
+            {
+                new PlannedAction { Actor = a2, Card = CardLibrary.Attack, Facing = Facing.Up }
+            }, 1);
+            Check("灰格伤害 9→4，向下取整", d2.Hp == hp2 - 4);
+            Check("灰格命中事件带灰标签", r2.Attacks.Exists(e => e.TargetId == d2.Id && e.Tag == DamageTag.Gray && e.Damage == 4));
+            Check("灰格减半会写日志", r2.Log.Exists(l => l.Contains("灰色标签")));
+
+            // 3. 标签坐标跟朝向一起转：朝右时 (0,-1) 应转到 (1,0)
+            var s3 = NewState();
+            var a3 = Spawn(s3, 1, Define("a", "甲", 3, 3, grayFront), 2, 3, Facing.Right);
+            var d3 = Spawn(s3, 2, Define("d", "靶子", 1, 3, AttackProfile.Melee()), 3, 3, Facing.Left);
+            int hp3 = d3.Hp;
+            ActionRoundResolver.Resolve(s3, new List<PlannedAction>
+            {
+                new PlannedAction { Actor = a3, Card = CardLibrary.Attack, Facing = Facing.Right }
+            }, 1);
+            Check("灰格标签随攻击朝向旋转", d3.Hp == hp3 - 4);
+
+            // 4. 同一次范围攻击：灰格 4、黑格 9，可以不同
+            var s4 = NewState();
+            var a4 = Spawn(s4, 1, Define("sweep", "横扫者", 3, 3, grayAroundFront), 3, 4, Facing.Up);
+            var front4 = Spawn(s4, 2, Define("front", "前靶", 1, 3, AttackProfile.Melee()), 3, 3, Facing.Down);
+            var side4 = Spawn(s4, 3, Define("side", "侧靶", 1, 3, AttackProfile.Melee()), 4, 4, Facing.Left);
+            int frontHp4 = front4.Hp;
+            int sideHp4 = side4.Hp;
+            var r4 = ActionRoundResolver.Resolve(s4, new List<PlannedAction>
+            {
+                new PlannedAction { Actor = a4, Card = CardLibrary.Attack, Facing = Facing.Up }
+            }, 1);
+            Check("同一攻击前格是灰，吃 4", front4.Hp == frontHp4 - 4);
+            Check("同一攻击侧格是黑，吃 9", side4.Hp == sideHp4 - 9);
+            Check("同一攻击里黑灰标签都进了命中事件",
+                r4.Attacks.Exists(e => e.TargetId == front4.Id && e.Tag == DamageTag.Gray && e.Damage == 4)
+                && r4.Attacks.Exists(e => e.TargetId == side4.Id && e.Tag == DamageTag.Black && e.Damage == 9));
+
+            // 5. 源格也有伤害标签：指定敌人所在格直接命中，源格是灰就减半
+            var s5 = NewState();
+            var caster5 = Spawn(s5, 1, Define("caster", "施法者", 3, 3, AttackProfile.Melee()), 0, 0, Facing.Right);
+            var d5 = Spawn(s5, 2, Define("d", "靶子", 1, 3, AttackProfile.Melee()), 3, 3, Facing.Left);
+            var graySourceSpell = new CardDef
+            {
+                Id = "test_gray_source_spell",
+                Name = "灰色源格法术",
+                Kind = CardKind.Attack,
+                SpeedCost = 0,
+                UsesFacing = false,
+                OwnAttack = new AttackProfile
+                {
+                    Kind = AttackKind.Spell,
+                    Shape = ShapeKind.Around,
+                    Distance = 0,
+                    RequiresFacing = false,
+                    Hit = HitPolicy.All,
+                    CellDamageTags = new[] { new CellDamageTag(0, 0, DamageTag.Gray) }
+                }
+            };
+            int hp5 = d5.Hp;
+            var r5 = ActionRoundResolver.Resolve(s5, new List<PlannedAction>
+            {
+                new PlannedAction
+                {
+                    Actor = caster5,
+                    Card = graySourceSpell,
+                    Facing = Facing.Right,
+                    TargetCell = d5.Pos
+                }
+            }, 1);
+            Check("源格也是灰：直接命中伤害 9→4", d5.Hp == hp5 - 4);
+            Check("源格命中事件 From=To，标签是灰",
+                r5.Attacks.Exists(e => e.TargetId == d5.Id && e.From == d5.Pos && e.To == d5.Pos && e.Tag == DamageTag.Gray));
+
+            // 6. 灰格减半和后续轮格挡减半叠加：9→4→2
+            var s6 = NewState();
+            var blocker6 = Spawn(s6, 1, Define("blocker", "盾兵", 1, 3, AttackProfile.Melee()), 3, 3, Facing.Down);
+            var attacker6 = Spawn(s6, 2, Define("attacker", "剑士", 3, 3, grayFront), 3, 4, Facing.Up);
+            ActionRoundResolver.Resolve(s6, new List<PlannedAction>
+            {
+                new PlannedAction
+                {
+                    Actor = blocker6,
+                    Card = CardLibrary.Block,
+                    Facing = Facing.Down,
+                    Priority = ActionPriority.Block
+                }
+            }, 1);
+            int hp6 = blocker6.Hp;
+            var r6 = ActionRoundResolver.Resolve(s6, new List<PlannedAction>
+            {
+                new PlannedAction { Actor = attacker6, Card = CardLibrary.Attack, Facing = Facing.Up }
+            }, 2);
+            Check("灰格减半与后续轮格挡叠加（9→4→2）", blocker6.Hp == hp6 - 2);
+            Check("叠加时日志有格挡减半", r6.Log.Exists(l => l.Contains("格挡生效")));
+
+            // 7. 红格：贴上，格挡挡不住、不弹反
+            var s7 = NewState();
+            var blocker7 = Spawn(s7, 1, Define("blocker", "盾兵", 1, 3, AttackProfile.Melee()), 3, 3, Facing.Down);
+            var attacker7 = Spawn(s7, 2, Define("attacker", "红刃", 3, 3, red), 3, 4, Facing.Up);
+            int hp7 = blocker7.Hp;
+            var r7 = ActionRoundResolver.Resolve(s7, new List<PlannedAction>
+            {
+                new PlannedAction
+                {
+                    Actor = blocker7,
+                    Card = CardLibrary.Block,
+                    Facing = Facing.Down,
+                    Priority = ActionPriority.Block
+                },
+                new PlannedAction { Actor = attacker7, Card = CardLibrary.Attack, Facing = Facing.Up }
+            }, 1);
+            Check("红格不可格挡，满伤 9", blocker7.Hp == hp7 - 9);
+            Check("红格命中后格挡结束", !blocker7.IsBlocking);
+            Check("红格命中不触发弹反", r7.ExtraActions.Count == 0);
+            Check("红格命中事件带红标签且没被挡",
+                r7.Attacks.Exists(e => e.TargetId == blocker7.Id && e.Tag == DamageTag.Red && !e.Blocked && e.Damage == 9));
+
+            // 8. 红格打不出拼刀：黑近战和红近战范围重叠，两边照常结算
+            var s8 = NewState();
+            var a8 = Spawn(s8, 1, Define("a", "黑刃", 3, 3, blackLong), 3, 3, Facing.Right);
+            var b8 = Spawn(s8, 2, Define("b", "红刃", 3, 3, redLong), 5, 3, Facing.Left);
+            int hpA8 = a8.Hp;
+            int hpB8 = b8.Hp;
+            var r8 = ActionRoundResolver.Resolve(s8, new List<PlannedAction>
+            {
+                new PlannedAction { Actor = a8, Card = CardLibrary.Attack, Facing = Facing.Right },
+                new PlannedAction { Actor = b8, Card = CardLibrary.Attack, Facing = Facing.Left }
+            }, 1);
+            Check("红格不与黑近战拼刀", !r8.Log.Exists(l => l.Contains("拼刀")));
+            Check("红黑对砍两边都结算", a8.Hp == hpA8 - 9 && b8.Hp == hpB8 - 9);
+
+            // 9. 默认标签：投掷物自动红，没写的近战是黑
+            Check("投掷物自动按红算",
+                AttackResolver.DamageTagAt(AttackProfile.Thrown(3), new GridPos(3, 1), Facing.Down, new GridPos(3, 3)) == DamageTag.Red);
+            Check("没写标签的近战按黑算",
+                AttackResolver.DamageTagAt(black, new GridPos(3, 4), Facing.Up, new GridPos(3, 3)) == DamageTag.Black);
 
             Console.WriteLine();
             Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");

@@ -17,6 +17,31 @@ namespace Tianqi.Core.Grid
             return tags;
         }
 
+        /// <summary>
+        /// 取攻击在某一格的伤害标签。
+        /// 只有角色或牌写死的标签，没有自动衰减；投掷物默认按红算。
+        /// </summary>
+        public static DamageTag DamageTagAt(AttackProfile profile, GridPos origin, Facing facing, GridPos cell)
+        {
+            if (profile == null) return DamageTag.Black;
+
+            // 投掷物没单独写标签时自带红；写了就按写的来
+            DamageTag tag = profile.DefaultDamageTag;
+            if (profile.Kind == AttackKind.Thrown && tag == DamageTag.Black) tag = DamageTag.Red;
+
+            if (profile.CellDamageTags == null) return tag;
+
+            int quarter = QuarterFromFacing(facing);
+            for (int i = 0; i < profile.CellDamageTags.Length; i++)
+            {
+                var entry = profile.CellDamageTags[i];
+                var rotated = RotateQuarter(entry.Offset, quarter);
+                if (origin.Offset(rotated.X, rotated.Y) == cell) return entry.Tag;
+            }
+
+            return tag;
+        }
+
         /// <summary>把形状铺成实际格子。出界的格直接丢弃</summary>
         public static List<GridPos> ResolveShape(GridPos origin, Facing facing, AttackProfile profile, GridMap map)
         {

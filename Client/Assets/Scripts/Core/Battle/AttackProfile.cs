@@ -29,6 +29,17 @@ namespace Tianqi.Core.Battle
         /// <summary>Custom 用的相对坐标表，朝向为上</summary>
         public GridPos[] Pattern;
 
+        /// <summary>
+        /// 没有单独写标签的格子用这个。投掷物不写也按红算
+        /// </summary>
+        public DamageTag DefaultDamageTag = DamageTag.Black;
+
+        /// <summary>
+        /// 单独指定某几格的伤害标签。偏移以攻击源为原点、朝向为上，
+        /// 和 Custom 的 Pattern 用同一套坐标；没写的格子用 DefaultDamageTag
+        /// </summary>
+        public CellDamageTag[] CellDamageTags;
+
         /// <summary>是否需要朝向。法师那种指定格子的攻击为 false</summary>
         public bool RequiresFacing = true;
 
@@ -79,7 +90,8 @@ namespace Tianqi.Core.Battle
                 Kind = AttackKind.Thrown,
                 Shape = ShapeKind.Forward,
                 Distance = distance,
-                Hit = HitPolicy.First
+                Hit = HitPolicy.First,
+                DefaultDamageTag = DamageTag.Red
             };
     }
 }

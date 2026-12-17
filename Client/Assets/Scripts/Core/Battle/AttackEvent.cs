@@ -20,6 +20,9 @@ namespace Tianqi.Core.Battle
         /// <summary>实际结算的伤害</summary>
         public int Damage;
 
+        /// <summary>落点格的伤害标签</summary>
+        public DamageTag Tag;
+
         /// <summary>被格挡挡下了</summary>
         public bool Blocked;
 

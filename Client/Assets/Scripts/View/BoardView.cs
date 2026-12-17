@@ -790,7 +790,7 @@ namespace Tianqi.Client
             }
             else
             {
-                _statusLine = $"{occupant.Def.Name}  HP {occupant.Hp}/{occupant.Panel.MaxHp}  攻 {occupant.EffectiveAttack}  速 {occupant.EffectiveSpeed}  朝向 {occupant.Facing}";
+                _statusLine = $"{occupant.Def.Name}  HP {occupant.Hp}/{occupant.Panel.MaxHp}  攻击伤害 {occupant.EffectiveAttack}  速 {occupant.EffectiveSpeed}  朝向 {occupant.Facing}";
 
                 var cells = AttackResolver.ResolveShape(occupant.Pos, occupant.Facing, occupant.Def.BasicAttack, _state.Map);
                 for (int i = 0; i < cells.Count; i++) _rangeCells.Add(Key(cells[i]));
@@ -1333,7 +1333,7 @@ namespace Tianqi.Client
 
             var preview = Panel.FromStats(new Stats(_alloc[0], _alloc[1], _alloc[2], _alloc[3]));
             GUI.Label(new Rect(cx + 120f, 182f, 260f, 120f),
-                $"攻击 {preview.Attack}\n生命 {preview.MaxHp}\n速度 {preview.Speed}", _labelStyle);
+                $"攻击伤害 {preview.Attack}\n生命 {preview.MaxHp}\n速度 {preview.Speed}", _labelStyle);
 
             GUI.Label(new Rect(cx - 200f, 356f, 400f, 30f), "选两个技能", _titleStyle);
 

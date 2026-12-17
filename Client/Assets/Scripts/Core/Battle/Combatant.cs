@@ -83,7 +83,7 @@ namespace Tianqi.Core.Battle
             return true;
         }
 
-        /// <summary>算上状态加成后的攻击力</summary>
+        /// <summary>算上状态加成后的攻击伤害</summary>
         public int EffectiveAttack
         {
             get
