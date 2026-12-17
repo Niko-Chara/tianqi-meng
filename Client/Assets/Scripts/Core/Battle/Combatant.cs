@@ -107,7 +107,7 @@ namespace Tianqi.Core.Battle
             }
         }
 
-        /// <summary>算上状态后的受伤百分比，100 为正常</summary>
+        /// <summary>算上状态后的受伤百分比，100 为正常；先并入总伤害，格挡最后再减半</summary>
         public int DamageTakenPercent
         {
             get

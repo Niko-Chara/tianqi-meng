@@ -305,6 +305,10 @@ namespace Tianqi.Core.Battle
                     result.Log.Add($"{target} 所在格是灰色标签，伤害减半到 {dmg}");
                 }
 
+                // 灰格和各类加成先算完，格挡最后减半
+                int damagePct = target.DamageTakenPercent;
+                if (damagePct != 100) dmg = dmg * damagePct / 100;
+
                 // 触发后攻击穿透格挡，格挡不断；普通攻击没对上就把格挡破掉
                 if (!pierceBlock && target.IsBlocking)
                 {
@@ -835,10 +839,6 @@ namespace Tianqi.Core.Battle
         private static int ApplyDamage(Combatant target, int dmg, RoundResult result)
         {
             if (dmg <= 0) return 0;
-
-            // 受伤百分比修正，100 为正常
-            int pct = target.DamageTakenPercent;
-            if (pct != 100) dmg = dmg * pct / 100;
 
             int absorbedTotal = 0;
 

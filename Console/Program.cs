@@ -1521,6 +1521,14 @@ namespace Tianqi.ConsoleApp
                 Hit = HitPolicy.First,
                 DefaultDamageTag = DamageTag.Red
             };
+            var grayLong = new AttackProfile
+            {
+                Kind = AttackKind.Melee,
+                Shape = ShapeKind.Forward,
+                Distance = 2,
+                Hit = HitPolicy.First,
+                DefaultDamageTag = DamageTag.Gray
+            };
 
             // 1. 黑格：9 点照常打
             var s1 = NewState();
@@ -1669,7 +1677,58 @@ namespace Tianqi.ConsoleApp
             Check("红格不与黑近战拼刀", !r8.Log.Exists(l => l.Contains("拼刀")));
             Check("红黑对砍两边都结算", a8.Hp == hpA8 - 9 && b8.Hp == hpB8 - 9);
 
-            // 9. 默认标签：投掷物自动红，没写的近战是黑
+            // 9. 灰格近战照常参与拼刀
+            var s9 = NewState();
+            var a9 = Spawn(s9, 1, Define("a", "黑刃", 3, 3, blackLong), 3, 3, Facing.Right);
+            var b9 = Spawn(s9, 2, Define("b", "灰刃", 3, 3, grayLong), 5, 3, Facing.Left);
+            var r9 = ActionRoundResolver.Resolve(s9, new List<PlannedAction>
+            {
+                new PlannedAction { Actor = a9, Card = CardLibrary.Attack, Facing = Facing.Right },
+                new PlannedAction { Actor = b9, Card = CardLibrary.Attack, Facing = Facing.Left }
+            }, 1);
+            Check("灰格近战照常参与拼刀", r9.Log.Exists(l => l.Contains("拼刀")));
+
+            // 10. 灰格近战照常参与精准攻击
+            var s10 = NewState();
+            var melee10 = Spawn(s10, 1, Define("melee", "灰剑士", 3, 3, grayLong), 3, 4, Facing.Up);
+            var archer10 = Spawn(s10, 2, Define("archer", "弓手", 3, 3, AttackProfile.Line(3)), 3, 1, Facing.Down);
+            var r10 = ActionRoundResolver.Resolve(s10, new List<PlannedAction>
+            {
+                new PlannedAction { Actor = melee10, Card = CardLibrary.Attack, Facing = Facing.Up },
+                new PlannedAction { Actor = archer10, Card = CardLibrary.Attack, Facing = Facing.Down }
+            }, 1);
+            Check("灰格近战照常参与精准攻击", r10.Log.Exists(l => l.Contains("精准")));
+
+            // 11. 格挡放在最后：灰格先减半，受伤加成先算，最后才格挡减半
+            var s11 = NewState();
+            var blocker11 = Spawn(s11, 1, Define("blocker", "盾兵", 1, 3, AttackProfile.Melee()), 3, 3, Facing.Down);
+            var attacker11 = Spawn(s11, 2, Define("attacker", "剑士", 9, 3, grayFront), 3, 4, Facing.Up);
+            blocker11.AddStatus(new StatusDef
+            {
+                Id = "test_frail",
+                Name = "脆弱",
+                Kind = StatusKind.Debuff,
+                Duration = 2,
+                Mod = new StatMod { DamageTakenPercent = 150 }
+            });
+            ActionRoundResolver.Resolve(s11, new List<PlannedAction>
+            {
+                new PlannedAction
+                {
+                    Actor = blocker11,
+                    Card = CardLibrary.Block,
+                    Facing = Facing.Down,
+                    Priority = ActionPriority.Block
+                }
+            }, 1);
+            int hp11 = blocker11.Hp;
+            ActionRoundResolver.Resolve(s11, new List<PlannedAction>
+            {
+                new PlannedAction { Actor = attacker11, Card = CardLibrary.Attack, Facing = Facing.Up }
+            }, 2);
+            Check("格挡最后结算：15→灰7→受伤加成10→格挡5", blocker11.Hp == hp11 - 5);
+
+            // 12. 默认标签：投掷物自动红，没写的近战是黑
             Check("投掷物自动按红算",
                 AttackResolver.DamageTagAt(AttackProfile.Thrown(3), new GridPos(3, 1), Facing.Down, new GridPos(3, 3)) == DamageTag.Red);
             Check("没写标签的近战按黑算",
