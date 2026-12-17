@@ -31,11 +31,23 @@ namespace Tianqi.Client
         /// <summary>还没进战斗 / 还没适配时的默认正交大小</summary>
         private const float CameraDefaultOrthoSize = 4.8f;
 
+        /// <summary>1 号座位基准偏航角：水平向右偏 45°（俯角不跟着变）</summary>
+        private const float SeatYawBase = 45f;
+
         /// <summary>
-        /// 座位视角的偏航角：1、2 号相对，3、4 号按 90° 一档预留。
+        /// 座位视角的偏航角：1 号 45°，2 号 225°（相对 180°），3、4 号按 90° 一档预留。
         /// 这轮只做 1v1，灰盒用 F2 临时切 1/2 号视角。
         /// </summary>
-        private static readonly float[] SeatYaws = { 0f, 180f, 90f, 270f };
+        private static readonly float[] SeatYaws =
+        {
+            SeatYawBase,
+            SeatYawBase + 180f,
+            SeatYawBase + 90f,
+            SeatYawBase + 270f
+        };
+
+        /// <summary>F2 切座位时镜头绕棋盘中心旋转的时长（秒）</summary>
+        private const float SeatTurnDuration = 0.5f;
 
         /// <summary>格子方块边长，格子之间留一条缝</summary>
         private const float CellVisualSize = 0.9f;
@@ -96,6 +108,15 @@ namespace Tianqi.Client
 
         /// <summary>灰盒当前相机座位：0 = 1 号座位，1 = 2 号座位。3、4 号参数已留</summary>
         private int _seatIndex;
+
+        /// <summary>当前实际相机偏航角（度）；座位过渡期间是插值中的角度</summary>
+        private float _cameraYaw = SeatYawBase;
+
+        /// <summary>座位视角过渡：起点 / 终点 yaw、已用时间和是否正在转</summary>
+        private float _seatTurnFrom;
+        private float _seatTurnTo;
+        private float _seatTurnElapsed;
+        private bool _seatTurning;
 
         /// <summary>最后一次手牌高度，F2 切座位后按它重算相机适配</summary>
         private float _lastHandHeight;
@@ -397,37 +418,84 @@ namespace Tianqi.Client
             cam.clearFlags = CameraClearFlags.SolidColor;
             cam.backgroundColor = new Color(0.07f, 0.07f, 0.09f);
 
+            // 进 Play / 新局时对齐当前座位（新局由 BuildBattle 先把座位归到 1 号）
+            _cameraYaw = SeatYaws[_seatIndex % SeatYaws.Length];
+            _seatTurnElapsed = 0f;
+            _seatTurning = false;
+
             // 斜俯视：后排座位绕着棋盘转，棋盘中心就是世界原点
             var rot = SeatRotation();
             cam.transform.rotation = rot;
             cam.transform.position = -(rot * Vector3.forward) * CameraDistance;
         }
 
-        /// <summary>当前座位视角的相机旋转：俯角固定，绕 Y 旋转到对应座位</summary>
+        /// <summary>按当前实际 yaw 的相机旋转：俯角固定，只绕 Y 转；过渡中也是当前角度</summary>
         private Quaternion SeatRotation()
-            => Quaternion.Euler(CameraPitch, SeatYaws[_seatIndex % SeatYaws.Length], 0f);
+            => Quaternion.Euler(CameraPitch, _cameraYaw, 0f);
 
         /// <summary>灰盒验收临时功能：F2 在 1 号 / 2 号座位视角之间切换，以后可删</summary>
         private void ToggleGreyboxSeat()
         {
             _seatIndex = _seatIndex == 0 ? 1 : 0;
 
-            ApplySeatView();
+            // 不瞬切：从当前 yaw 绕棋盘中心转过去，俯角保持不变
+            _seatTurnFrom = _cameraYaw;
+            float targetYaw = SeatYaws[_seatIndex % SeatYaws.Length];
+            float delta = Mathf.DeltaAngle(_seatTurnFrom, targetYaw);
 
-            // 结算界面不走 DrawHand，这里按最后一次手牌高度马上重算一次适配
-            if (_phase == Phase.Battle) FitBattleCamera(_lastHandHeight);
+            // 正好 180° 时定方向：去 2 号顺时针、回 1 号逆时针，来回切不会一直同向转
+            if (Mathf.Abs(Mathf.Abs(delta) - 180f) < 0.01f)
+                delta = _seatIndex == 1 ? 180f : -180f;
+
+            _seatTurnTo = _seatTurnFrom + delta;
+            _seatTurnElapsed = 0f;
+            _seatTurning = true;
+
+            ApplySeatView();
         }
 
-        /// <summary>按当前座位摆相机和单位立牌朝向；3、4 号座位参数已留，这轮不做 4 人流程</summary>
+        /// <summary>座位过渡：每帧只按当前 yaw 重算相机位置、朝向和适配，不插值相机位置</summary>
+        private void TickSeatTurn()
+        {
+            if (!_seatTurning) return;
+
+            _seatTurnElapsed += Time.deltaTime;
+            float t = Mathf.Clamp01(_seatTurnElapsed / SeatTurnDuration);
+            float eased = t * t * (3f - 2f * t); // 缓入缓出
+
+            _cameraYaw = Mathf.LerpUnclamped(_seatTurnFrom, _seatTurnTo, eased);
+
+            if (t >= 1f)
+            {
+                // 停到目标座位标准角度，连续切换也不会让 yaw 越积越大
+                _cameraYaw = Mathf.Repeat(_seatTurnTo, 360f);
+                _seatTurning = false;
+            }
+
+            ApplySeatView();
+        }
+
+        /// <summary>
+        /// 按当前 yaw 摆相机和单位立牌朝向。战斗里按最后的手牌高度重算适配，
+        /// 过渡扫过的每个角度都把棋盘收进安全区；结算/选牌等不走 DrawHand 时也照常转。
+        /// </summary>
         private void ApplySeatView()
         {
             var cam = Camera.main;
             if (cam == null) return;
 
-            var rot = SeatRotation();
-            cam.orthographic = true;
-            cam.transform.rotation = rot;
-            cam.transform.position = -(rot * Vector3.forward) * CameraDistance;
+            if (_phase == Phase.Battle)
+            {
+                FitBattleCamera(_lastHandHeight);
+            }
+            else
+            {
+                cam.orthographic = true;
+                var rot = SeatRotation();
+                cam.transform.rotation = rot;
+                cam.transform.position = -(rot * Vector3.forward) * CameraDistance;
+            }
+
             FaceUnitsToCamera();
         }
 
@@ -837,6 +905,9 @@ namespace Tianqi.Client
             // 灰盒验收临时功能：F2 在 1 号 / 2 号座位视角之间切换，以后可删
             if (Input.GetKeyDown(KeyCode.F2)) ToggleGreyboxSeat();
 
+            // 座位切换的镜头过渡放在这些 UI 提前 return 之前继续走
+            TickSeatTurn();
+
             if (_phase != Phase.Battle || _gameOver) return;
 
             // 情感选牌是强制流程，必须从候选里点一张
@@ -850,6 +921,9 @@ namespace Tianqi.Client
             }
 
             TickHandAnimation();
+
+            // 镜头旋转期间锁住棋盘输入：点格、选牌方向预览、弹反方向，转完自动恢复
+            if (_seatTurning) return;
 
             // 弹反在等玩家定方向：点格子选朝向，Esc 用默认朝向
             if (_awaitCounter != null)
@@ -2238,28 +2312,108 @@ namespace Tianqi.Client
 
             if (!open) return;
 
-            // 展开态的右半：效果文字、攻击范围、放置/触发范围
-            var lines = DescribeCard(card);
-            var effectRect = CardRect(rect, s, 1560f, 430f, 1080f, 1060f);
-            _cardFaceEffectStyle.fontSize = Mathf.Clamp(Mathf.RoundToInt(96f * s), 7, 18);
-            _cardFaceEffectStyle.normal.textColor = Dim(new Color(0.88f, 0.92f, 1f), k);
-            GUI.Label(effectRect, string.Join("\n", lines.ToArray()), _cardFaceEffectStyle);
-
+            // 展开态的右半是一个统一信息区：有攻击范围就画在顶部，效果文字跟着往下走
             var profile = CardAttackProfile(card);
+            float contentTop = 180f;
 
             if (profile != null)
+                contentTop = DrawAttackRangeGrid(rect, s, profile, accent, k, contentTop);
+
+            bool hasPlacable = card.Placable != null;
+            float contentBottom = hasPlacable ? 1630f : 1840f;
+
+            if (contentBottom > contentTop + 16f)
             {
-                var r = CardRect(rect, s, 1520f, 130f, 1160f, 180f);
-                DrawRangePlate(r, AttackKindName(profile.Kind) + " " + ShapeText(profile), accent, k, s);
+                var lines = DescribeCard(card);
+                var effectRect = CardRect(rect, s, 1570f, contentTop, 1060f, contentBottom - contentTop);
+                _cardFaceEffectStyle.fontSize = Mathf.Clamp(Mathf.RoundToInt(96f * s), 7, 18);
+                _cardFaceEffectStyle.normal.textColor = Dim(new Color(0.88f, 0.92f, 1f), k);
+                GUI.Label(effectRect, string.Join("\n", lines.ToArray()), _cardFaceEffectStyle);
             }
 
-            if (card.Placable != null)
+            if (hasPlacable)
             {
-                var place = CardRect(rect, s, 1520f, 1690f, 560f, 200f);
-                var trigger = CardRect(rect, s, 2120f, 1690f, 560f, 200f);
+                var place = CardRect(rect, s, 1570f, 1660f, 520f, 190f);
+                var trigger = CardRect(rect, s, 2110f, 1660f, 520f, 190f);
                 DrawRangePlate(place, $"放置 {card.Placable.PlaceRange} 格", accent, k, s);
                 DrawRangePlate(trigger, $"触发 {card.Placable.TriggerRange} 格", accent, k, s);
             }
+        }
+
+        /// <summary>在右半统一信息区里画攻击范围格；返回下面内容的顶部（卡面坐标）</summary>
+        private float DrawAttackRangeGrid(Rect rect, float s, AttackProfile profile, Color accent, float k, float top)
+        {
+            var cells = new HashSet<GridPos>();
+            cells.Add(new GridPos(0, 0));
+            int n = 1;
+
+            switch (profile.Shape)
+            {
+                case ShapeKind.Forward:
+                    n = Mathf.Max(1, profile.Distance);
+                    for (int d = 1; d <= profile.Distance; d++) cells.Add(new GridPos(0, -d));
+                    break;
+
+                case ShapeKind.Around:
+                    n = Mathf.Max(1, profile.Distance);
+                    for (int y = -n; y <= n; y++)
+                        for (int x = -n; x <= n; x++) cells.Add(new GridPos(x, y));
+                    break;
+
+                case ShapeKind.Custom:
+                    n = 1;
+                    if (profile.Pattern != null)
+                    {
+                        foreach (var p in profile.Pattern)
+                        {
+                            cells.Add(p);
+                            n = Mathf.Max(n, Mathf.Max(Mathf.Abs(p.X), Mathf.Abs(p.Y)));
+                        }
+                    }
+                    break;
+            }
+
+            int side = n * 2 + 1;
+            float cell = Mathf.Min(140f, 1040f / side);
+            float grid = side * cell;
+            float x0 = 2100f - grid * 0.5f;
+            float y0 = top;
+
+            // 亮格
+            Color cellColor = new Color(accent.r, accent.g, accent.b, 0.32f * k);
+            GUI.color = cellColor;
+            foreach (var p in cells)
+            {
+                float cx = x0 + (p.X + n) * cell + 2f;
+                float cy = y0 + (p.Y + n) * cell + 2f;
+                GUI.DrawTexture(CardRect(rect, s, cx, cy, cell - 4f, cell - 4f), Texture2D.whiteTexture);
+            }
+            GUI.color = Color.white;
+
+            // 格子线，至少 1 像素
+            float lineCard = Mathf.Max(8f, 1.2f / s);
+            GUI.color = Dim(accent, k * 0.9f);
+            for (int i = 0; i <= side; i++)
+            {
+                float lx = x0 + i * cell - lineCard * 0.5f;
+                GUI.DrawTexture(CardRect(rect, s, lx, y0, lineCard, grid), Texture2D.whiteTexture);
+                float ly = y0 + i * cell - lineCard * 0.5f;
+                GUI.DrawTexture(CardRect(rect, s, x0, ly, grid, lineCard), Texture2D.whiteTexture);
+            }
+            GUI.color = Color.white;
+
+            // 源点
+            if (cells.Contains(new GridPos(0, 0)))
+            {
+                float mx = x0 + (n + 0.5f) * cell;
+                float my = y0 + (n + 0.5f) * cell;
+                float mr = Mathf.Max(2f, cell * 0.14f);
+                GUI.color = new Color(1f, 1f, 1f, 0.92f * k);
+                GUI.DrawTexture(CardRect(rect, s, mx - mr, my - mr, mr * 2f, mr * 2f), Texture2D.whiteTexture);
+                GUI.color = Color.white;
+            }
+
+            return y0 + grid + 40f;
         }
 
         private void DrawRangePlate(Rect r, string text, Color accent, float k, float s)
