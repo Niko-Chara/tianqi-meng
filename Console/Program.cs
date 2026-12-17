@@ -1524,6 +1524,72 @@ namespace Tianqi.ConsoleApp
             hero7.OnSmallRoundStart();
             Check("没用掉的梦境牌跨小回合保留", hero7.Hand.Contains(dreamB));
 
+            // 二区不是只能看：里面的牌也能直接排进出牌，撤销退二区
+            var sZone = NewState();
+            var zoneHero = Spawn(sZone, 1, warrior, 3, 5, Facing.Up);
+            zoneHero.OnBigRoundStart();
+            zoneHero.OnSmallRoundStart();
+
+            var zoneDream = warrior.EmotionPool[4];
+            for (int i = 0; i < 5; i++) zoneHero.AddToHandOrSecond(fillers[i]);
+            zoneHero.AddToHandOrSecond(zoneDream);
+            int zoneHandCount = zoneHero.Hand.Count;
+
+            var zonePlan = new List<PlannedAction>();
+            bool zonePlanned = SimpleAi.AddCard(zonePlan, zoneHero, zoneDream, Facing.Up, null, true);
+            Check("二区牌能直接排进规划", zonePlanned && zonePlan.Count == 1 && zonePlan[0].Card == zoneDream
+                && zonePlan[0].FromSecondZone && zonePlan[0].TakenSlots == SlotMask.S3);
+            Check("从二区打出后不进一区", !zoneHero.SecondZone.Contains(zoneDream)
+                && zoneHero.Hand.Count == zoneHandCount);
+
+            zoneHero.RefundCard(zonePlan[0].Card, zonePlan[0].TakenSlots, true);
+            Check("撤销二区牌退回二区", zoneHero.SecondZone.Contains(zoneDream) && !zoneHero.Hand.Contains(zoneDream)
+                && zoneHero.UsedSlots == SlotMask.None && zoneHero.SpeedLeft == zoneHero.EffectiveSpeed);
+
+            // 同一张牌一区二区各有一张时，来源区要记准
+            var sDup = NewState();
+            var dupHero = Spawn(sDup, 1, warrior, 3, 5, Facing.Up);
+            dupHero.OnBigRoundStart();
+            dupHero.OnSmallRoundStart();
+            var dupDream = warrior.EmotionPool[0];
+            dupHero.AddToHandOrSecond(dupDream);
+            for (int i = 0; i < 4; i++) dupHero.AddToHandOrSecond(fillers[i]);
+            dupHero.AddToHandOrSecond(dupDream);
+            Check("同名梦境牌可以一区二区各一张", dupHero.Hand.Contains(dupDream) && dupHero.SecondZone.Contains(dupDream));
+
+            var dupPlan = new List<PlannedAction>();
+            bool dupPlanned = SimpleAi.AddCard(dupPlan, dupHero, dupDream, Facing.Up, null, true);
+            Check("指定二区来源时只拿二区那张", dupPlanned && dupHero.SecondZone.Count == 0
+                && dupHero.Hand.Contains(dupDream));
+            dupHero.RefundCard(dupPlan[0].Card, dupPlan[0].TakenSlots, true);
+            Check("撤销只退回二区，不动一区那张", dupHero.SecondZone.Contains(dupDream)
+                && dupHero.Hand.Contains(dupDream));
+
+            // AI 会从二区拿牌：用非攻击牌把一区非基础位塞满，梦境牌只留在二区
+            var sAiZone = NewState();
+            var aiZone = Spawn(sAiZone, 1, CharacterLibrary.Warrior(), 3, 4, Facing.Up);
+            var foeZone = Spawn(sAiZone, 2, Define("dream_zone_foe", "靶子", 1, 3, AttackProfile.Melee()), 3, 2, Facing.Down);
+            aiZone.OnBigRoundStart();
+            foeZone.OnBigRoundStart();
+            aiZone.OnSmallRoundStart();
+            foeZone.OnSmallRoundStart();
+
+            for (int i = 0; i < 5; i++)
+            {
+                aiZone.AddToHandOrSecond(new CardDef
+                {
+                    Id = "dream_zone_fill_" + i,
+                    Name = "占位挡牌" + i,
+                    Kind = CardKind.Block,
+                    SpeedCost = 1
+                });
+            }
+
+            var aiZoneDream = aiZone.Def.EmotionPool[0];
+            aiZone.AddToHandOrSecond(aiZoneDream);
+            var aiZonePlan = SimpleAi.Plan(sAiZone, aiZone, foeZone);
+            Check("AI 会从二区拿梦境牌", aiZonePlan.Any(a => a.Card == aiZoneDream && a.FromSecondZone));
+
             // 战斗结算：梦境牌攻击伤害确实 +1
             var s8 = NewState();
             var hunter = Spawn(s8, 1, warrior, 3, 4, Facing.Up);

@@ -52,7 +52,7 @@ namespace Tianqi.Core.Battle
         /// <summary>一区手牌。最左边几个位置固定留给基础牌，其余位置才能放别的牌</summary>
         public readonly List<CardDef> Hand = new List<CardDef>();
 
-        /// <summary>二区：一区放不下的牌和梦境牌溢出到这里，界面按页查看</summary>
+        /// <summary>二区：一区放不下的牌和梦境牌溢出到这里，界面按页翻看，也能像一区一样选中出牌</summary>
         public readonly List<CardDef> SecondZone = new List<CardDef>();
 
         /// <summary>一区最左边留给基础牌的位置数：攻击×2、格挡、稍息、移动若干</summary>
@@ -352,11 +352,23 @@ namespace Tianqi.Core.Battle
             if (card.Cooldown > 0) Cooldowns[card.Id] = card.Cooldown;
         }
 
-        public bool TakeFromHand(CardDef card)
+        public bool TakeFromHand(CardDef card) => TakeFromZone(card, false);
+
+        /// <summary>从一区或二区拿走一张牌。两边都能出牌，只是来源区要记住，撤销时退回去</summary>
+        public bool TakeFromZone(CardDef card, bool fromSecondZone)
         {
-            if (!Hand.Remove(card)) return false;
+            var zone = fromSecondZone ? SecondZone : Hand;
+            if (card == null || !zone.Remove(card)) return false;
             if (card.Kind == CardKind.Consumable && ConsumableLeft > 0) ConsumableLeft--;
             return true;
+        }
+
+        /// <summary>把拿出来的牌放回原来那个区。用于出牌失败或撤销</summary>
+        public void PutBackCard(CardDef card, bool fromSecondZone)
+        {
+            if (card == null) return;
+            if (fromSecondZone) SecondZone.Add(card);
+            else AddToHandOrSecond(card);
         }
 
         /// <summary>尝试占槽。成功返回占用的槽位</summary>
@@ -380,9 +392,15 @@ namespace Tianqi.Core.Battle
         /// <summary>撤销一张已排入的牌：还手牌、退速度、退槽位、清冷却。梦境牌也照常还回来</summary>
         public void RefundCard(CardDef card, SlotMask taken)
         {
+            RefundCard(card, taken, false);
+        }
+
+        /// <summary>撤销一张从二区打出的牌：退回二区，不能改成塞回一区</summary>
+        public void RefundCard(CardDef card, SlotMask taken, bool fromSecondZone)
+        {
             if (card == null) return;
 
-            AddToHandOrSecond(card);
+            PutBackCard(card, fromSecondZone);
 
             SpeedLeft += card.SpeedCost;
             if (SpeedLeft > EffectiveSpeed) SpeedLeft = EffectiveSpeed;

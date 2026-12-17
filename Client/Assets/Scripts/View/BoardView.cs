@@ -79,6 +79,9 @@ namespace Tianqi.Client
         /// <summary>选中的是手牌里第几张。同名牌靠下标区分，靠引用会同时高亮两张</summary>
         private int _pendingIndex = -1;
 
+        /// <summary>当前选中的牌来自二区。选中后弹层关闭，照常走方向/打出流程</summary>
+        private bool _pendingFromSecondZone;
+
         /// <summary>选中移动牌时，能走到的格子</summary>
         private readonly HashSet<int> _moveCells = new HashSet<int>();
 
@@ -445,6 +448,7 @@ namespace Tianqi.Client
             _playerPlan = new List<PlannedAction>();
             _pendingCard = null;
             _pendingIndex = -1;
+            _pendingFromSecondZone = false;
             _handOpen = 0f;
             _handAnimX.Clear();
             _handTargetX.Clear();
@@ -467,6 +471,7 @@ namespace Tianqi.Client
             _committing = false;
             _pendingCard = null;
             _pendingIndex = -1;
+            _pendingFromSecondZone = false;
             _moveCells.Clear();
             _uiBlockers.Clear();
             _previewActive = false;
@@ -888,33 +893,46 @@ namespace Tianqi.Client
         {
             if (!_committing) return;
 
-            if (_pendingIndex == index)
+            if (_pendingIndex == index && !_pendingFromSecondZone)
             {
                 ClearPending("已取消选择");
                 return;
             }
 
+            SelectPendingCard(card, index, false);
+        }
+
+        /// <summary>选中一张牌。一区用下标高亮；二区下标给 -1，弹层关闭后照常选方向/打出</summary>
+        private void SelectPendingCard(CardDef card, int index, bool fromSecondZone)
+        {
+            if (!_committing || card == null) return;
+
             _pendingCard = card;
-            _pendingIndex = index;
+            _pendingIndex = fromSecondZone ? -1 : index;
+            _pendingFromSecondZone = fromSecondZone;
             _handOpen = 0f;
             _selected = GridPos.Invalid;
             _rangeCells.Clear();
             RebuildMoveHints(card);
 
+            if (fromSecondZone) _secondZoneOpen = false;
+
+            string label = (fromSecondZone ? "二区牌 " : "") + card.Name;
+
             if (CardNeedsDirection(card))
             {
                 if (card.Kind == CardKind.Move)
-                    _statusLine = $"已选 {card.Name}，鼠标移过去调方向，点绿格走过去";
+                    _statusLine = $"已选 {label}，鼠标移过去调方向，点绿格走过去";
                 else if (card.Placable != null)
-                    _statusLine = $"已选 {card.Name}，点一个格子放下";
+                    _statusLine = $"已选 {label}，点一个格子放下";
                 else if (card.Kind == CardKind.Block)
-                    _statusLine = $"已选 {card.Name}，鼠标移过去选朝向，点格子举盾";
+                    _statusLine = $"已选 {label}，鼠标移过去选朝向，点格子举盾";
                 else
-                    _statusLine = $"已选 {card.Name}，鼠标移过去预览方向，点格子打出";
+                    _statusLine = $"已选 {label}，鼠标移过去预览方向，点格子打出";
             }
             else
             {
-                _statusLine = $"已选 {card.Name}，点右下角「打出」";
+                _statusLine = $"已选 {label}，点右下角「打出」";
             }
 
             RefreshCells();
@@ -927,7 +945,7 @@ namespace Tianqi.Client
 
             string name = _pendingCard.Name;
 
-            if (!SimpleAi.AddCard(_playerPlan, _player, _pendingCard, dir, target))
+            if (!SimpleAi.AddCard(_playerPlan, _player, _pendingCard, dir, target, _pendingFromSecondZone))
             {
                 _statusLine = "打不出：速度不够，或者槽位占满了";
                 return false;
@@ -935,6 +953,7 @@ namespace Tianqi.Client
 
             _pendingCard = null;
             _pendingIndex = -1;
+            _pendingFromSecondZone = false;
             _handOpen = 0f;
             _moveCells.Clear();
 
@@ -954,6 +973,7 @@ namespace Tianqi.Client
         {
             _pendingCard = null;
             _pendingIndex = -1;
+            _pendingFromSecondZone = false;
             _handOpen = 0f;
             _moveCells.Clear();
 
@@ -975,7 +995,7 @@ namespace Tianqi.Client
 
             var last = _playerPlan[_playerPlan.Count - 1];
             _playerPlan.RemoveAt(_playerPlan.Count - 1);
-            _player.RefundCard(last.Card, last.TakenSlots);
+            _player.RefundCard(last.Card, last.TakenSlots, last.FromSecondZone);
 
             ClearPending($"撤销 {last.Card.Name}，速度回到 {_player.SpeedLeft}/{_player.EffectiveSpeed}");
         }
@@ -1426,7 +1446,7 @@ namespace Tianqi.Client
             GUI.Label(new Rect(0f, y + h + 14f, Screen.width, 24f), "点击卡牌选择", _chipStyle);
         }
 
-        /// <summary>第二区翻页查看：只展示，不在这里出牌</summary>
+        /// <summary>第二区翻页：可以像一区一样点选，选完关掉弹层照常出牌</summary>
         private void DrawSecondZone()
         {
             if (_player == null) return;
@@ -1455,11 +1475,21 @@ namespace Tianqi.Client
                 float w, startX, y;
                 LayoutModalCards(count, Screen.height * 0.5f, out h, out w, out startX, out y);
 
+                bool picked = false;
                 for (int i = 0; i < count; i++)
                 {
+                    var card = cards[start + i];
                     var rect = new Rect(startX + i * (w + ModalCardGap), y, w, h);
-                    DrawCardFace(rect, cards[start + i], true, true);
+                    DrawCardFace(rect, card, true, true);
+
+                    if (!picked && _committing && GUI.Button(rect, GUIContent.none, GUIStyle.none))
+                    {
+                        picked = true;
+                        SelectPendingCard(card, -1, true);
+                    }
                 }
+
+                if (picked) return;
 
                 navY = Mathf.Min(y + h + 22f, Screen.height - 56f);
             }
@@ -1477,7 +1507,7 @@ namespace Tianqi.Client
             if (GUI.Button(new Rect(Screen.width - 130f, 34f, 100f, 32f), "关闭", _buttonStyle))
                 _secondZoneOpen = false;
 
-            GUI.Label(new Rect(0f, 112f, Screen.width, 22f), "一区空出非基础位时，二区的牌会按顺序补进去", _chipStyle);
+            GUI.Label(new Rect(0f, 112f, Screen.width, 22f), "点击一张牌选中；关闭后照常选方向或点「打出」", _chipStyle);
         }
 
         private void DrawGameOver()
@@ -1518,6 +1548,9 @@ namespace Tianqi.Client
             _player = null;
             _gameOver = false;
             _committing = false;
+            _pendingCard = null;
+            _pendingIndex = -1;
+            _pendingFromSecondZone = false;
             _dreamPicking = false;
             _dreamOffer = null;
             _dreamChoice = null;

@@ -42,37 +42,61 @@ namespace Tianqi.Core.Ai
                 AddCard(list, self, CardLibrary.Block, guardDir);
             }
 
-            // 手牌里有能打到人的技能就先甩技能
-            var skills = new List<CardDef>();
-            for (int i = 0; i < self.Hand.Count; i++)
-                if (self.Hand[i].Kind == CardKind.Skill) skills.Add(self.Hand[i]);
-
-            for (int i = 0; i < skills.Count; i++)
+            // 一区和二区的牌都能出：手牌里有能打到人的技能就先甩技能
+            for (int pass = 0; pass < 2; pass++)
             {
-                var card = skills[i];
-                var profile = card.OwnAttack;
-                if (profile == null) continue;
-                if (!self.CanPaySpeed(card.SpeedCost)) continue;
-                if (!TryFindFiringDirection(state, self, enemy, profile, out var skillDir,
-                        card.AllowsDiagonalAttack || self.Def.AllowsDiagonalAttack)) continue;
+                bool fromSecond = pass == 1;
+                var zone = fromSecond ? self.SecondZone : self.Hand;
+                bool planned = false;
 
-                if (AddCard(list, self, card, skillDir)) break;
+                for (int i = 0; i < zone.Count; i++)
+                {
+                    var card = zone[i];
+                    if (card == null || card.Kind != CardKind.Skill) continue;
+
+                    var profile = card.OwnAttack;
+                    if (profile == null) continue;
+                    if (!self.CanPaySpeed(card.SpeedCost)) continue;
+                    if (!TryFindFiringDirection(state, self, enemy, profile, out var skillDir,
+                            card.AllowsDiagonalAttack || self.Def.AllowsDiagonalAttack)) continue;
+
+                    if (AddCard(list, self, card, skillDir, null, fromSecond))
+                    {
+                        planned = true;
+                        break;
+                    }
+                }
+
+                if (planned) break;
             }
 
-            // 梦境牌这类特殊攻击牌：能打到就先用一张
-            for (int i = 0; i < self.Hand.Count; i++)
+            // 梦境牌这类特殊攻击牌：能打到就先用一张，一区二区都算
+            for (int pass = 0; pass < 2; pass++)
             {
-                var card = self.Hand[i];
-                if (card == null || card.Kind != CardKind.Attack) continue;
-                if (card.IsBasic || card == CardLibrary.Counter) continue;
+                bool fromSecond = pass == 1;
+                var zone = fromSecond ? self.SecondZone : self.Hand;
+                bool planned = false;
 
-                var attackProfile = card.OwnAttack ?? self.Def.BasicAttack;
-                if (attackProfile == null || !self.CanPaySpeed(card.SpeedCost)) continue;
+                for (int i = 0; i < zone.Count; i++)
+                {
+                    var card = zone[i];
+                    if (card == null || card.Kind != CardKind.Attack) continue;
+                    if (card.IsBasic || card == CardLibrary.Counter) continue;
 
-                if (!TryFindFiringDirection(state, self, enemy, attackProfile, out var dreamDir,
-                        card.AllowsDiagonalAttack || self.Def.AllowsDiagonalAttack)) continue;
+                    var attackProfile = card.OwnAttack ?? self.Def.BasicAttack;
+                    if (attackProfile == null || !self.CanPaySpeed(card.SpeedCost)) continue;
 
-                if (AddCard(list, self, card, dreamDir)) break;
+                    if (!TryFindFiringDirection(state, self, enemy, attackProfile, out var dreamDir,
+                            card.AllowsDiagonalAttack || self.Def.AllowsDiagonalAttack)) continue;
+
+                    if (AddCard(list, self, card, dreamDir, null, fromSecond))
+                    {
+                        planned = true;
+                        break;
+                    }
+                }
+
+                if (planned) break;
             }
 
             var basic = self.Def.BasicAttack;
@@ -156,17 +180,18 @@ namespace Tianqi.Core.Ai
             return state.Map.IsWalkable(next) && state.At(next) == null;
         }
 
-        /// <summary>把一张牌加入出牌列表，失败返回 false</summary>
-        public static bool AddCard(List<PlannedAction> list, Combatant c, CardDef card, Facing facing, GridPos? target = null)
+        /// <summary>把一张牌加入出牌列表，失败返回 false。fromSecondZone=true 时从二区拿</summary>
+        public static bool AddCard(List<PlannedAction> list, Combatant c, CardDef card, Facing facing,
+            GridPos? target = null, bool fromSecondZone = false)
         {
             if (list == null || c == null || card == null) return false;
             if (!c.CanPaySpeed(card.SpeedCost)) return false;
-            if (!c.TakeFromHand(card)) return false;
+            if (!c.TakeFromZone(card, fromSecondZone)) return false;
 
             SlotMask taken;
             if (!c.TryReserveSlots(card, out taken))
             {
-                c.AddToHandOrSecond(card);
+                c.PutBackCard(card, fromSecondZone);
                 if (card.Kind == CardKind.Consumable) c.ConsumableLeft++;
                 return false;
             }
@@ -181,7 +206,8 @@ namespace Tianqi.Core.Ai
                 Facing = facing,
                 TargetCell = target ?? GridPos.Invalid,
                 Priority = CardPriority.Of(card),
-                TakenSlots = taken
+                TakenSlots = taken,
+                FromSecondZone = fromSecondZone
             });
 
             return true;

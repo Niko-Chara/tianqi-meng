@@ -20,6 +20,9 @@ namespace Tianqi.Core.Battle
         /// <summary>这张牌实际占掉的槽位，撤销时要按原样退回去</summary>
         public SlotMask TakenSlots = SlotMask.None;
 
+        /// <summary>这张牌是从二区打出的；撤销时退回二区，不能塞回一区</summary>
+        public bool FromSecondZone;
+
         /// <summary>弹反产生的额外动作，不占正常排程</summary>
         public bool IsExtra;
 

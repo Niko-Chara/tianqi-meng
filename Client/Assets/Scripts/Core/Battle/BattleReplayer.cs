@@ -35,7 +35,8 @@ namespace Tianqi.Core.Battle
                         TargetCell = a.TargetCell,
                         Priority = a.Priority,
                         IsExtra = a.IsExtra,
-                        LockedDamage = a.LockedDamage
+                        LockedDamage = a.LockedDamage,
+                        FromSecondZone = a.FromSecondZone
                     });
                 }
 
