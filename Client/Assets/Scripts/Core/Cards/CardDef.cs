@@ -32,6 +32,12 @@ namespace Tianqi.Core.Cards
         public string Name;
         public CardKind Kind;
 
+        /// <summary>
+        /// 基础牌。每个小回合固定补回，必须占一区最左边留给基础牌的位置。
+        /// 只有攻击、格挡、稍息、移动这几种是基础牌
+        /// </summary>
+        public bool IsBasic;
+
         /// <summary>速度消耗</summary>
         public int SpeedCost;
 
@@ -82,6 +88,9 @@ namespace Tianqi.Core.Cards
         /// 正面牌看正面情感，负面牌看负面情感
         /// </summary>
         public int MinEmotion;
+
+        /// <summary>是不是梦境牌。现在用「进了情感池」来判定，美梦和噩梦都算</summary>
+        public bool IsDreamCard => Emotion != EmotionTag.Neutral;
 
         public override string ToString() => $"{Name}({Kind},{SpeedCost}速)";
     }

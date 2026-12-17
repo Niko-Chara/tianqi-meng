@@ -59,6 +59,22 @@ namespace Tianqi.Core.Ai
                 if (AddCard(list, self, card, skillDir)) break;
             }
 
+            // 梦境牌这类特殊攻击牌：能打到就先用一张
+            for (int i = 0; i < self.Hand.Count; i++)
+            {
+                var card = self.Hand[i];
+                if (card == null || card.Kind != CardKind.Attack) continue;
+                if (card.IsBasic || card == CardLibrary.Counter) continue;
+
+                var attackProfile = card.OwnAttack ?? self.Def.BasicAttack;
+                if (attackProfile == null || !self.CanPaySpeed(card.SpeedCost)) continue;
+
+                if (!TryFindFiringDirection(state, self, enemy, attackProfile, out var dreamDir,
+                        card.AllowsDiagonalAttack || self.Def.AllowsDiagonalAttack)) continue;
+
+                if (AddCard(list, self, card, dreamDir)) break;
+            }
+
             var basic = self.Def.BasicAttack;
 
             if (TryFindFiringDirection(state, self, enemy, basic, out var fireDir,
@@ -150,7 +166,8 @@ namespace Tianqi.Core.Ai
             SlotMask taken;
             if (!c.TryReserveSlots(card, out taken))
             {
-                c.Hand.Add(card);
+                c.AddToHandOrSecond(card);
+                if (card.Kind == CardKind.Consumable) c.ConsumableLeft++;
                 return false;
             }
 

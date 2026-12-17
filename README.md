@@ -25,7 +25,7 @@ dotnet build .\TianqiCore.csproj
 # 控制台
 dotnet run --project .\Console\TianqiConsole.csproj -- <场景>
 
-# 场景名：duel clash precise collide cross large blast thrown trap skill consume four replay html terrain full fighters shield undo diagonal rest movesync ai emotion precise2 tagrel damagetag play
+# 场景名：duel clash precise collide cross large blast thrown trap skill consume four replay html terrain full fighters shield undo diagonal rest movesync ai emotion dream precise2 tagrel damagetag play
 ```
 
 ## Unity
@@ -38,7 +38,7 @@ dotnet run --project .\Console\TianqiConsole.csproj -- <场景>
 
 现在能看到 7×7 棋盘和四个单位，点击格子显示单位信息。
 
-手牌是卡片式的：卡面显示类型色带、速度、占哪几个槽，打不出去的牌会压暗。鼠标悬停出说明，选中移动牌会点亮能走的格子。出完牌点右边「开打」，Esc 取消选择，右键或按钮撤销最后一张。
+手牌是卡片式的：卡面显示类型色带、速度、占哪几个槽，打不出去的牌会压暗。鼠标悬停出说明，选中移动牌会点亮能走的格子。出完牌点右边「开打」，Esc 取消选择，右键或按钮撤销最后一张。手牌一区上限 10 张，基础牌固定最左边；放不下的牌进二区，可从左下角按钮翻页查看。小回合结束如果情感升级，会弹三选一领梦境牌。
 
 ## 当前阶段
 

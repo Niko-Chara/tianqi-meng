@@ -24,6 +24,15 @@ namespace Tianqi.Client
         private const float HandLeftReserve = 210f;
         private const float HandRightReserve = 200f;
 
+        /// <summary>顶部留给标题、状态、情感面板的高度</summary>
+        private const float BattleTopUi = 158f;
+
+        /// <summary>第二区翻页时每页几张</summary>
+        private const int SecondZonePageSize = 3;
+
+        /// <summary>展开卡弹层里牌与牌之间的空隙</summary>
+        private const float ModalCardGap = 26f;
+
         private BattleState _state;
         private Combatant _player;
         private Sprite _cellSprite;
@@ -110,6 +119,15 @@ namespace Tianqi.Client
 
         /// <summary>弹反时等玩家点格子定方向的攻击，null 表示没在等</summary>
         private PlannedAction _awaitCounter;
+
+        /// <summary>情感升级正在等玩家从候选里挑牌</summary>
+        private bool _dreamPicking;
+        private List<CardDef> _dreamOffer;
+        private CardDef _dreamChoice;
+
+        /// <summary>第二区翻页面板有没有开着，以及当前第几页</summary>
+        private bool _secondZoneOpen;
+        private int _secondZonePage;
 
         /// <summary>选牌后鼠标移动预览方向，像明日方舟那样能转</summary>
         private bool _previewActive;
@@ -211,7 +229,8 @@ namespace Tianqi.Client
                 MoveDistance = template.MoveDistance,
                 MoveCards = template.MoveCards,
                 BasicAttack = template.BasicAttack,
-                SkillPool = template.SkillPool
+                SkillPool = template.SkillPool,
+                EmotionPool = template.EmotionPool
             };
 
             _player = new Combatant(1, playerDef)
@@ -430,6 +449,11 @@ namespace Tianqi.Client
             _handAnimX.Clear();
             _handTargetX.Clear();
             _moveCells.Clear();
+            _dreamPicking = false;
+            _dreamOffer = null;
+            _dreamChoice = null;
+            _secondZoneOpen = false;
+            _secondZonePage = 0;
             _committing = true;
             _hintLine = "";
             _statusLine = $"大回合 {_bigRound} · 小回合 {_smallRound}：点手牌，点格子定方向，出完点「开打」。Esc 取消选择，右键撤销";
@@ -564,6 +588,9 @@ namespace Tianqi.Client
                 yield break;
             }
 
+            // 小回合结束统一处理情感升级选牌。AI 从这里自动领，玩家在这里三选一
+            yield return ResolveDreamPicks();
+
             _smallRound++;
             if (_smallRound > SmallRoundsPerBig)
             {
@@ -574,6 +601,54 @@ namespace Tianqi.Client
             }
 
             BeginSmallRound();
+        }
+
+        /// <summary>
+        /// 小回合结束统一处理情感升级。AI 自动领牌；玩家一张一张从三张候选里挑。
+        /// 用协程暂停在选牌这一步，选完才进入下一个小回合
+        /// </summary>
+        private IEnumerator ResolveDreamPicks()
+        {
+            foreach (var c in _state.Combatants)
+            {
+                if (c.Id == PlayerId || !c.Alive) continue;
+
+                int guard = 0;
+                while (c.PendingEmotionCards > 0 && guard++ < 32)
+                {
+                    var pick = EmotionDeck.AutoPick(c);
+                    if (pick == null) break;
+                    AddLogLine($"{c.Def.Name} 领了梦境牌「{pick.Name}」");
+                }
+            }
+
+            while (_player != null && _player.Alive && _player.PendingEmotionCards > 0)
+            {
+                var offer = EmotionDeck.BuildOffer(_player);
+                if (offer.Count == 0) break;
+
+                _dreamOffer = offer;
+                _dreamChoice = null;
+                _dreamPicking = true;
+                _statusLine = "情感升级：选一张梦境牌";
+                while (_dreamChoice == null) yield return null;
+
+                var chosen = _dreamChoice;
+                _dreamChoice = null;
+                bool claimed = EmotionDeck.TryClaim(_player, offer, chosen);
+                _dreamPicking = false;
+                _dreamOffer = null;
+
+                if (!claimed) break;
+                AddLogLine($"你领了梦境牌「{chosen.Name}」");
+                yield return null;
+            }
+        }
+
+        private void AddLogLine(string line)
+        {
+            _logLines.Add(line);
+            while (_logLines.Count > MaxLogLines) _logLines.RemoveAt(0);
         }
 
         /// <summary>这一轮谁做了什么，用一句话摆出来</summary>
@@ -642,6 +717,16 @@ namespace Tianqi.Client
             if (Input.GetKeyDown(KeyCode.Tab)) _showLog = !_showLog;
 
             if (_phase != Phase.Battle || _gameOver) return;
+
+            // 情感选牌是强制流程，必须从候选里点一张
+            if (_dreamPicking) return;
+
+            // 第二区只是翻页看牌，开着的时候不接棋盘输入
+            if (_secondZoneOpen)
+            {
+                if (Input.GetKeyDown(KeyCode.Escape) || Input.GetMouseButtonDown(1)) _secondZoneOpen = false;
+                return;
+            }
 
             TickHandAnimation();
 
@@ -1201,12 +1286,67 @@ namespace Tianqi.Client
                 $"大回合 {_bigRound} · 小回合 {_smallRound}/5" + (string.IsNullOrEmpty(_hintLine) ? "" : "    " + _hintLine) + "    Tab 看结算日志",
                 _labelStyle);
 
+            if (_state != null && _player != null) DrawEmotionPanel();
+
             DrawUnitBars();
             DrawFloats();
             if (_showLog) DrawLog();
             if (_resolving) DrawResolveBanner();
+
+            if (_dreamPicking)
+            {
+                DrawDreamChoice();
+                return;
+            }
+
+            if (_secondZoneOpen)
+            {
+                DrawSecondZone();
+                return;
+            }
+
             if (!_gameOver) DrawHand();
             else DrawGameOver();
+        }
+
+        /// <summary>左上情感条：等级、正负情感和待选次数</summary>
+        private void DrawEmotionPanel()
+        {
+            var c = _player;
+            var rect = new Rect(16f, 92f, 380f, 58f);
+
+            RoundRect(rect, new Color(0.08f, 0.08f, 0.12f, 0.92f), 10);
+
+            GUI.Label(new Rect(rect.x + 10f, rect.y + 4f, 52f, 18f), "情感", _logTitleStyle);
+
+            // 五级小方块
+            for (int i = 0; i < c.MaxEmotionLevel; i++)
+            {
+                var pip = new Rect(rect.x + 52f + i * 16f, rect.y + 8f, 11f, 11f);
+                bool lit = i < c.EmotionLevel;
+                RoundRect(pip, lit ? new Color(0.95f, 0.78f, 0.47f) : new Color(0.22f, 0.23f, 0.31f), 3);
+            }
+
+            GUI.Label(new Rect(rect.x + 140f, rect.y + 4f, 228f, 18f),
+                $"等级 {c.EmotionLevel}/{c.MaxEmotionLevel}　　待选 {c.PendingEmotionCards}", _tipStyle);
+
+            float max = Combatant.EmotionThresholds[Combatant.EmotionThresholds.Length - 1];
+            DrawEmotionBar(rect.x + 10f, rect.y + 24f, rect.width - 20f, "美梦", c.PositiveEmotion,
+                new Color(0.95f, 0.78f, 0.47f), max);
+            DrawEmotionBar(rect.x + 10f, rect.y + 39f, rect.width - 20f, "噩梦", c.NegativeEmotion,
+                new Color(0.76f, 0.61f, 1f), max);
+        }
+
+        private void DrawEmotionBar(float x, float y, float width, string label, int value, Color color, float max)
+        {
+            GUI.Label(new Rect(x, y - 2f, 66f, 18f), $"{label} {value}", _tipStyle);
+
+            var bar = new Rect(x + 72f, y + 3f, width - 72f, 8f);
+            RoundRect(bar, new Color(0.18f, 0.19f, 0.25f, 0.95f), 3);
+
+            float ratio = max > 0f ? Mathf.Clamp01(value / max) : 0f;
+            if (ratio > 0f)
+                RoundRect(new Rect(bar.x, bar.y, Mathf.Max(4f, bar.width * ratio), bar.height), color, 3);
         }
 
         /// <summary>结算过程面板：现在是第几行动轮，这一轮发生了什么</summary>
@@ -1232,6 +1372,112 @@ namespace Tianqi.Client
             GUI.Label(new Rect(rect.x, rect.yMax - 22f, w, 18f),
                 _awaitCounter != null ? "弹反：点一个格子定方向　　Esc 保持原朝向" : "空格 跳过本轮　　Esc 跳过全部",
                 _cardSubStyle);
+        }
+
+        /// <summary>选牌弹层的暗底，盖住后面的棋盘和手牌</summary>
+        private static void DrawBackdrop()
+        {
+            GUI.color = new Color(0f, 0f, 0f, 0.76f);
+            GUI.DrawTexture(new Rect(0f, 0f, Screen.width, Screen.height), Texture2D.whiteTexture);
+            GUI.color = Color.white;
+        }
+
+        /// <summary>弹层里几张展开卡怎么摆：尽量大，但不超出屏幕</summary>
+        private void LayoutModalCards(int count, float centerY, out float h, out float w, out float startX, out float y)
+        {
+            int n = Mathf.Max(1, count);
+            float availW = Screen.width * 0.88f;
+            float maxH = Screen.height * 0.56f;
+
+            h = Mathf.Min(maxH, (availW - (n - 1) * ModalCardGap) / (n * 1.4f));
+            h = Mathf.Clamp(h, 140f, 420f);
+            w = h * 1.4f;
+
+            float totalW = n * w + (n - 1) * ModalCardGap;
+            startX = (Screen.width - totalW) * 0.5f;
+            y = centerY - h * 0.5f;
+        }
+
+        /// <summary>情感升级三选一：点一张牌直接领走，不能跳过</summary>
+        private void DrawDreamChoice()
+        {
+            if (_dreamOffer == null || _dreamOffer.Count == 0) return;
+
+            DrawBackdrop();
+
+            int count = _dreamOffer.Count;
+            float h, w, startX, y;
+            LayoutModalCards(count, Screen.height * 0.5f + 18f, out h, out w, out startX, out y);
+
+            GUI.Label(new Rect(0f, y - 82f, Screen.width, 36f), "情感升级 · 三选一", _titleStyle);
+            GUI.Label(new Rect(0f, y - 46f, Screen.width, 24f),
+                $"选一张梦境牌，待选 {_player.PendingEmotionCards}", _chipStyle);
+
+            for (int i = 0; i < count; i++)
+            {
+                var card = _dreamOffer[i];
+                var rect = new Rect(startX + i * (w + ModalCardGap), y, w, h);
+                DrawCardFace(rect, card, true, true);
+
+                if (_dreamChoice == null && GUI.Button(rect, GUIContent.none, GUIStyle.none))
+                    _dreamChoice = card;
+            }
+
+            GUI.Label(new Rect(0f, y + h + 14f, Screen.width, 24f), "点击卡牌选择", _chipStyle);
+        }
+
+        /// <summary>第二区翻页查看：只展示，不在这里出牌</summary>
+        private void DrawSecondZone()
+        {
+            if (_player == null) return;
+
+            DrawBackdrop();
+
+            var cards = _player.SecondZone;
+            int pageCount = Mathf.Max(1, (cards.Count + SecondZonePageSize - 1) / SecondZonePageSize);
+            int page = Mathf.Clamp(_secondZonePage, 0, pageCount - 1);
+            int start = page * SecondZonePageSize;
+            int count = Mathf.Min(SecondZonePageSize, cards.Count - start);
+
+            GUI.Label(new Rect(0f, 40f, Screen.width, 36f), "第二区", _titleStyle);
+            GUI.Label(new Rect(0f, 78f, Screen.width, 24f),
+                $"第 {page + 1}/{pageCount} 页 · 共 {cards.Count} 张", _chipStyle);
+
+            float h = 0f;
+            float navY = Screen.height * 0.5f + 80f;
+
+            if (cards.Count == 0)
+            {
+                GUI.Label(new Rect(0f, Screen.height * 0.5f - 12f, Screen.width, 24f), "第二区是空的", _chipStyle);
+            }
+            else
+            {
+                float w, startX, y;
+                LayoutModalCards(count, Screen.height * 0.5f, out h, out w, out startX, out y);
+
+                for (int i = 0; i < count; i++)
+                {
+                    var rect = new Rect(startX + i * (w + ModalCardGap), y, w, h);
+                    DrawCardFace(rect, cards[start + i], true, true);
+                }
+
+                navY = Mathf.Min(y + h + 22f, Screen.height - 56f);
+            }
+
+            float center = Screen.width * 0.5f;
+
+            GUI.enabled = page > 0;
+            if (GUI.Button(new Rect(center - 250f, navY, 130f, 34f), "上一页", _buttonStyle))
+                _secondZonePage = page - 1;
+            GUI.enabled = page < pageCount - 1;
+            if (GUI.Button(new Rect(center + 120f, navY, 130f, 34f), "下一页", _buttonStyle))
+                _secondZonePage = page + 1;
+            GUI.enabled = true;
+
+            if (GUI.Button(new Rect(Screen.width - 130f, 34f, 100f, 32f), "关闭", _buttonStyle))
+                _secondZoneOpen = false;
+
+            GUI.Label(new Rect(0f, 112f, Screen.width, 22f), "一区空出非基础位时，二区的牌会按顺序补进去", _chipStyle);
         }
 
         private void DrawGameOver()
@@ -1272,6 +1518,11 @@ namespace Tianqi.Client
             _player = null;
             _gameOver = false;
             _committing = false;
+            _dreamPicking = false;
+            _dreamOffer = null;
+            _dreamChoice = null;
+            _secondZoneOpen = false;
+            _secondZonePage = 0;
             _bigRound = 1;
             _smallRound = 1;
             _floats.Clear();
@@ -1587,7 +1838,7 @@ namespace Tianqi.Client
                 }
             }
 
-            var slotRect = new Rect(16f, y + h * 0.5f - 46f, 178f, 92f);
+            var slotRect = new Rect(16f, y + h * 0.5f - 60f, 178f, 120f);
             _uiBlockers.Add(slotRect);
             DrawSlotPanel(slotRect);
 
@@ -1736,12 +1987,11 @@ namespace Tianqi.Client
             float H = Screen.height;
             float handTop = 16f + h;
             float boardBottom = handTop + 40f; // 给「已排」条留位置
-            const float topUi = 96f;
-            float regionHeight = Mathf.Max(120f, H - topUi - boardBottom);
+            float regionHeight = Mathf.Max(120f, H - BattleTopUi - boardBottom);
             const float boardWorldHeight = 6.9f;
 
             float pixelsPerUnit = regionHeight / boardWorldHeight;
-            float regionCenterFromBottom = (boardBottom + (H - topUi)) * 0.5f;
+            float regionCenterFromBottom = (boardBottom + (H - BattleTopUi)) * 0.5f;
 
             cam.orthographic = true;
             cam.orthographicSize = H / (2f * pixelsPerUnit);
@@ -2030,6 +2280,13 @@ namespace Tianqi.Client
 
             GUI.Label(new Rect(rect.x + 12f, rect.y + 60f, rect.width - 24f, 22f),
                 $"速度 {_player.SpeedLeft}/{_player.EffectiveSpeed}", _chipStyle);
+
+            if (GUI.Button(new Rect(rect.x + 10f, rect.y + 86f, rect.width - 20f, 26f),
+                    $"二区 {_player.SecondZone.Count} 张 翻页", _buttonStyle))
+            {
+                _secondZoneOpen = true;
+                _secondZonePage = 0;
+            }
         }
 
         private void DrawPlanStrip(float y)

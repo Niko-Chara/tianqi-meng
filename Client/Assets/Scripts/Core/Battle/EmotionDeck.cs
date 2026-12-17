@@ -39,6 +39,37 @@ namespace Tianqi.Core.Battle
             return offer;
         }
 
+        /// <summary>
+        /// 领走一张候选牌：待领减一，牌进一区；一区没有非基础牌的位置就进二区。
+        /// 不传候选列表直接领的情况不存在，必须从这次给出的候选里挑
+        /// </summary>
+        public static bool TryClaim(Combatant c, IList<CardDef> offer, CardDef card)
+        {
+            if (c == null || offer == null || card == null) return false;
+            if (c.PendingEmotionCards <= 0) return false;
+            if (!offer.Contains(card)) return false;
+
+            int have = card.Emotion == EmotionTag.Positive ? c.PositiveEmotion
+                : card.Emotion == EmotionTag.Negative ? c.NegativeEmotion : -1;
+            if (have < 0 || card.MinEmotion > have) return false;
+
+            c.PendingEmotionCards--;
+            c.AddToHandOrSecond(card);
+            return true;
+        }
+
+        /// <summary>AI 自动领牌，走和玩家完全相同的接口。拿候选里的第一张</summary>
+        public static CardDef AutoPick(Combatant c)
+        {
+            if (c == null || c.PendingEmotionCards <= 0) return null;
+
+            var offer = BuildOffer(c);
+            if (offer.Count == 0) return null;
+
+            var pick = offer[0];
+            return TryClaim(c, offer, pick) ? pick : null;
+        }
+
         /// <summary>门槛够得着的牌，强的先出：门槛高的排前面</summary>
         private static List<CardDef> Candidates(Combatant c, EmotionTag tag)
         {

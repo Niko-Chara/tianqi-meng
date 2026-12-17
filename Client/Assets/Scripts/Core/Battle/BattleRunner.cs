@@ -1,6 +1,7 @@
 using System;
 using System.Collections.Generic;
 using System.Linq;
+using Tianqi.Core.Cards;
 
 namespace Tianqi.Core.Battle
 {
@@ -23,8 +24,14 @@ namespace Tianqi.Core.Battle
             _log = log ?? (_ => { });
         }
 
-        /// <summary>跑一个大回合</summary>
-        public void RunBigRound(Func<Combatant, int, IList<PlannedAction>> planProvider, int smallRounds = 5)
+        /// <summary>
+        /// 跑一个大回合。
+        /// pickProvider 不给时默认自动领候选里的第一张；Unity 的玩家选牌走自己的界面，不走这里
+        /// </summary>
+        public void RunBigRound(
+            Func<Combatant, int, IList<PlannedAction>> planProvider,
+            int smallRounds = 5,
+            Func<Combatant, IList<CardDef>, CardDef> pickProvider = null)
         {
             foreach (var c in State.Combatants) c.OnBigRoundStart();
 
@@ -45,9 +52,34 @@ namespace Tianqi.Core.Battle
                 }
 
                 RunSmallRound(queues);
+
+                if (State.IsOver) break;
+                ResolveEmotionPicks(pickProvider);
             }
 
             State.BigRound++;
+        }
+
+        /// <summary>小回合结束后统一领情感牌。没有候选就留着待领，下次再试</summary>
+        private void ResolveEmotionPicks(Func<Combatant, IList<CardDef>, CardDef> pickProvider)
+        {
+            for (int i = 0; i < State.Combatants.Count; i++)
+            {
+                var c = State.Combatants[i];
+                if (!c.Alive) continue;
+
+                int guard = 0;
+                while (c.PendingEmotionCards > 0 && guard++ < 32)
+                {
+                    var offer = EmotionDeck.BuildOffer(c);
+                    if (offer.Count == 0) break;
+
+                    var pick = pickProvider != null ? pickProvider(c, offer) : offer[0];
+                    if (!EmotionDeck.TryClaim(c, offer, pick)) break;
+
+                    _log($"{c.Def.Name} 领了梦境牌「{pick.Name}」");
+                }
+            }
         }
 
         private void RunSmallRound(Dictionary<int, Queue<PlannedAction>> queues)

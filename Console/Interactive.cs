@@ -172,7 +172,8 @@ namespace Tianqi.ConsoleApp
 
             if (!c.TryReserveSlots(card, out _))
             {
-                c.Hand.Add(card);
+                c.AddToHandOrSecond(card);
+                if (card.Kind == CardKind.Consumable) c.ConsumableLeft++;
                 return false;
             }
 

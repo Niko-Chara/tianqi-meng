@@ -94,6 +94,9 @@ namespace Tianqi.ConsoleApp
                 case "emotion":
                     RunEmotion();
                     break;
+                case "dream":
+                    RunDream();
+                    break;
                 case "precise2":
                     RunPrecise2();
                     break;
@@ -1298,6 +1301,281 @@ namespace Tianqi.ConsoleApp
             Check("格挡成功：挡的人涨正面", guarder.PositiveEmotion == 1);
             Check("被挡：攻击的人涨负面", striker.NegativeEmotion == 1);
             Check("格挡成功排出一张弹反", r8.ExtraActions.Count == 1 && r8.ExtraActions[0].Card == CardLibrary.Counter);
+
+            Console.WriteLine();
+            Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
+        }
+
+        /// <summary>梦境牌：测试数据、基础牌保留位、一区/二区、选牌领牌、AI、撤销与一次性</summary>
+        private static void RunDream()
+        {
+            var warrior = CharacterLibrary.Warrior();
+            var archer = CharacterLibrary.Archer();
+
+            Check("战士有 10 张测试梦境牌", warrior.EmotionPool.Length == 10);
+            Check("射手有 10 张测试梦境牌", archer.EmotionPool.Length == 10);
+            Check("测试梦境牌全部 2 速", warrior.EmotionPool.All(c => c.SpeedCost == 2)
+                && archer.EmotionPool.All(c => c.SpeedCost == 2));
+            Check("测试梦境牌全部占 3 号槽", warrior.EmotionPool.All(c => c.SlotPatterns.Length == 1 && c.SlotPatterns[0] == SlotMask.S3)
+                && archer.EmotionPool.All(c => c.SlotPatterns.Length == 1 && c.SlotPatterns[0] == SlotMask.S3));
+            Check("测试梦境牌攻击伤害 +1", warrior.EmotionPool.All(c => c.Kind == CardKind.Attack && c.DamageBonus == 1)
+                && archer.EmotionPool.All(c => c.Kind == CardKind.Attack && c.DamageBonus == 1));
+            Check("美梦和噩梦都有门槛", warrior.EmotionPool.All(c => c.IsDreamCard && c.MinEmotion > 0)
+                && archer.EmotionPool.All(c => c.IsDreamCard && c.MinEmotion > 0));
+            Check("两个角色池里美梦噩梦都有", warrior.EmotionPool.Any(c => c.Emotion == EmotionTag.Positive)
+                && warrior.EmotionPool.Any(c => c.Emotion == EmotionTag.Negative)
+                && archer.EmotionPool.Any(c => c.Emotion == EmotionTag.Positive)
+                && archer.EmotionPool.Any(c => c.Emotion == EmotionTag.Negative));
+
+            // 一区：基础牌在最左边五个位置，非基础牌只能用后面五个位置
+            var s1 = NewState();
+            var hero = Spawn(s1, 1, warrior, 3, 5, Facing.Up);
+            hero.OnBigRoundStart();
+            hero.OnSmallRoundStart();
+
+            Check("开局一区 5 张全是基础牌", hero.Hand.Count == 5 && hero.Hand.All(c => c.IsBasic));
+            Check("基础牌顺序是攻攻挡息移", hero.Hand[0] == CardLibrary.Attack && hero.Hand[1] == CardLibrary.Attack
+                && hero.Hand[2] == CardLibrary.Block && hero.Hand[3] == CardLibrary.Rest && hero.Hand[4] == CardLibrary.Move);
+            Check("基础牌保留 5 位、非基础位 5 位", hero.ReservedBasicSlots == 5 && hero.NonBasicSlots == 5);
+
+            var fillers = new CardDef[6];
+            for (int i = 0; i < fillers.Length; i++)
+            {
+                fillers[i] = new CardDef
+                {
+                    Id = "dream_fill_" + i,
+                    Name = "填充" + i,
+                    Kind = CardKind.Attack,
+                    SpeedCost = 1
+                };
+            }
+
+            for (int i = 0; i < 5; i++) hero.AddToHandOrSecond(fillers[i]);
+            Check("非基础位塞满后一区 10 张", hero.Hand.Count == 10 && hero.NonBasicInHandCount == 5 && hero.SecondZone.Count == 0);
+
+            hero.AddToHandOrSecond(fillers[5]);
+            Check("一区满了新牌进二区", hero.SecondZone.Count == 1 && hero.SecondZone.Contains(fillers[5]));
+
+            hero.TakeFromHand(CardLibrary.Block);
+            Check("打掉一张基础牌后一区 9 张", hero.Hand.Count == 9 && hero.CountBasicInHand() == 4);
+
+            var extraDream = warrior.EmotionPool[0];
+            hero.AddToHandOrSecond(extraDream);
+            Check("基础位空着也不让梦境牌占", hero.SecondZone.Contains(extraDream) && hero.Hand.Count == 9);
+
+            hero.OnSmallRoundStart();
+            Check("新小回合基础牌补回最左边", hero.Hand.Count == 10
+                && hero.CountBasicInHand() == 5
+                && hero.Hand.Take(5).All(c => c.IsBasic));
+            Check("基础牌保留位守住了，二区牌不抢", hero.NonBasicInHandCount == 5
+                && hero.SecondZone.Contains(fillers[5]) && hero.SecondZone.Contains(extraDream));
+
+            // 打不出去的牌退回手牌时，基础牌也必须重新排在左边
+            var sOrder = NewState();
+            var orderHero = Spawn(sOrder, 1, warrior, 3, 5, Facing.Up);
+            orderHero.OnBigRoundStart();
+            orderHero.OnSmallRoundStart();
+            var orderDream = warrior.EmotionPool[0];
+            orderHero.AddToHandOrSecond(orderDream);
+            var orderPlan = new List<PlannedAction>();
+            Add(orderPlan, orderHero, CardLibrary.Attack, Facing.Up);
+            Add(orderPlan, orderHero, CardLibrary.Attack, Facing.Up);
+            int beforeFail = orderHero.Hand.Count;
+            Add(orderPlan, orderHero, CardLibrary.Block, Facing.Up);
+            Check("格挡打不出后基础牌仍排最左边", orderHero.Hand.Count == beforeFail
+                && orderHero.CountBasicInHand() == 3
+                && orderHero.Hand.Take(3).All(c => c.IsBasic)
+                && orderHero.Hand.Last() == orderDream);
+
+            // 选牌：一级时给满三张，领走一张会进一区；候选外不能领
+            var s2 = NewState();
+            var hero2 = Spawn(s2, 1, warrior, 3, 5, Facing.Up);
+            hero2.OnBigRoundStart();
+            hero2.OnSmallRoundStart();
+            hero2.GainEmotion(3, 0);
+
+            var offer = EmotionDeck.BuildOffer(hero2);
+            Check("第一次升级凑满三张美梦候选", offer.Count == 3 && offer.All(c => c.Emotion == EmotionTag.Positive));
+            Check("门槛 7 的美梦还没解锁", offer.All(c => c.MinEmotion < 7));
+
+            var chosen = offer[0];
+            bool claimed = EmotionDeck.TryClaim(hero2, offer, chosen);
+            Check("领牌从候选里挑，待选减一", claimed && hero2.PendingEmotionCards == 0
+                && hero2.Hand.Contains(chosen) && chosen.IsDreamCard);
+            Check("一区没满时领的牌直接进一区", hero2.Hand.Contains(chosen) && !hero2.SecondZone.Contains(chosen));
+
+            hero2.GainEmotion(4, 0);
+            var offer2 = EmotionDeck.BuildOffer(hero2);
+            Check("7 点解锁门槛 7 的美梦", offer2.Count == 3 && offer2[0].MinEmotion == 7);
+
+            var notInOffer = warrior.EmotionPool.First(c => c.Emotion == EmotionTag.Negative);
+            Check("候选外的牌不能领", !EmotionDeck.TryClaim(hero2, offer2, notInOffer)
+                && hero2.PendingEmotionCards == 1);
+
+            // 只涨负面：只出噩梦牌，门槛同样生效
+            var s3 = NewState();
+            var hero3 = Spawn(s3, 1, warrior, 3, 5, Facing.Up);
+            hero3.OnBigRoundStart();
+            hero3.OnSmallRoundStart();
+            hero3.GainEmotion(0, 7);
+
+            var offer3 = EmotionDeck.BuildOffer(hero3);
+            Check("只涨负面时只出噩梦牌", offer3.Count == 3 && offer3.All(c => c.Emotion == EmotionTag.Negative));
+            Check("7 点解锁门槛 7 的噩梦", offer3[0].MinEmotion == 7);
+
+            var s4 = NewState();
+            var hero4 = Spawn(s4, 1, warrior, 3, 5, Facing.Up);
+            hero4.OnBigRoundStart();
+            hero4.OnSmallRoundStart();
+            hero4.GainEmotion(12, 0);
+            var offer4 = EmotionDeck.BuildOffer(hero4);
+            Check("12 点解锁门槛 12 的美梦", offer4[0].MinEmotion == 12);
+
+            // 一区满的时候，选到的牌进二区；基础位空着也不算空位
+            var s5 = NewState();
+            var hero5 = Spawn(s5, 1, warrior, 3, 5, Facing.Up);
+            hero5.OnBigRoundStart();
+            hero5.OnSmallRoundStart();
+            for (int i = 0; i < 5; i++) hero5.AddToHandOrSecond(fillers[i]);
+            hero5.GainEmotion(3, 0);
+
+            var offer5 = EmotionDeck.BuildOffer(hero5);
+            var pick5 = offer5[0];
+            Check("一区满时领牌进二区", EmotionDeck.TryClaim(hero5, offer5, pick5)
+                && hero5.SecondZone.Contains(pick5) && !hero5.Hand.Contains(pick5));
+
+            hero5.TakeFromHand(CardLibrary.Block);
+            hero5.GainEmotion(4, 0);
+            var offer6 = EmotionDeck.BuildOffer(hero5);
+            var pick6 = offer6[0];
+            Check("基础位空着时领的梦境牌也进二区", EmotionDeck.TryClaim(hero5, offer6, pick6)
+                && hero5.SecondZone.Contains(pick6) && hero5.Hand.Count == 9);
+
+            // 二区不只放梦境牌：普通牌、技能牌也会溢出；一区腾出非基础位后从二区补
+            var s6 = NewState();
+            var hero6 = Spawn(s6, 1, warrior, 3, 5, Facing.Up);
+            var skill6 = new CardDef
+            {
+                Id = "dream_test_skill",
+                Name = "测试技能",
+                Kind = CardKind.Skill,
+                SpeedCost = 1,
+                UsesFacing = false
+            };
+            hero6.Skills.Add(skill6);
+            hero6.OnBigRoundStart();
+            hero6.OnSmallRoundStart();
+
+            var dreamMain = warrior.EmotionPool[2];
+            var dreamSecond = warrior.EmotionPool[3];
+            hero6.AddToHandOrSecond(dreamMain);
+            for (int i = 0; i < 5; i++) hero6.AddToHandOrSecond(fillers[i]);
+            hero6.AddToHandOrSecond(dreamSecond);
+
+            Check("普通牌也会溢出进二区", hero6.Hand.Count == 10 && hero6.SecondZone.Count == 3
+                && hero6.SecondZone.Contains(fillers[3]) && hero6.SecondZone.Contains(fillers[4]));
+            Check("梦境牌满了也进二区", hero6.SecondZone.Contains(dreamSecond));
+
+            hero6.TakeFromHand(dreamMain);
+            hero6.OnSmallRoundStart();
+            Check("下个小回合从二区补进一区空位", hero6.Hand.Count == 10
+                && hero6.Hand.Contains(fillers[3]) && !hero6.SecondZone.Contains(fillers[3]));
+            Check("二区按顺序补，后面的仍留在二区", hero6.SecondZone.Contains(fillers[4])
+                && hero6.SecondZone.Contains(dreamSecond));
+
+            var lateSkill = new CardDef
+            {
+                Id = "dream_late_skill",
+                Name = "后补技能",
+                Kind = CardKind.Skill,
+                SpeedCost = 1,
+                UsesFacing = false
+            };
+            hero6.Skills.Add(lateSkill);
+            hero6.OnSmallRoundStart();
+            Check("技能返回时一区满了也按同一规则进二区", hero6.SecondZone.Contains(lateSkill));
+
+            // 梦境牌：排入后可从计划里撤销回来；用了的那张下个小回合不再回来
+            var s7 = NewState();
+            var hero7 = Spawn(s7, 1, warrior, 3, 5, Facing.Up);
+            hero7.OnBigRoundStart();
+            hero7.OnSmallRoundStart();
+
+            var dreamA = warrior.EmotionPool[0];
+            hero7.AddToHandOrSecond(dreamA);
+            var planA = new List<PlannedAction>();
+            bool plannedA = SimpleAi.AddCard(planA, hero7, dreamA, Facing.Up);
+            Check("梦境牌能排进规划", plannedA && planA.Count == 1 && planA[0].Card == dreamA
+                && planA[0].TakenSlots == SlotMask.S3);
+            Check("排入后不在手牌，但计划里还拿着", !hero7.Hand.Contains(dreamA) && planA[0].Card == dreamA);
+
+            hero7.RefundCard(planA[0].Card, planA[0].TakenSlots);
+            Check("撤销梦境牌回手、槽位退回", hero7.Hand.Contains(dreamA)
+                && hero7.UsedSlots == SlotMask.None && hero7.SpeedLeft == hero7.EffectiveSpeed);
+
+            var planB = new List<PlannedAction>();
+            bool plannedB = SimpleAi.AddCard(planB, hero7, dreamA, Facing.Up);
+            hero7.OnSmallRoundStart();
+            Check("用掉的梦境牌下个小回合不回来", plannedB
+                && !hero7.Hand.Contains(dreamA) && !hero7.SecondZone.Contains(dreamA));
+
+            var dreamB = warrior.EmotionPool[1];
+            hero7.AddToHandOrSecond(dreamB);
+            hero7.OnSmallRoundStart();
+            Check("没用掉的梦境牌跨小回合保留", hero7.Hand.Contains(dreamB));
+
+            // 战斗结算：梦境牌攻击伤害确实 +1
+            var s8 = NewState();
+            var hunter = Spawn(s8, 1, warrior, 3, 4, Facing.Up);
+            var target = Spawn(s8, 2, Define("dream_target", "靶子", 1, 3, AttackProfile.Melee()), 3, 3, Facing.Down);
+            hunter.OnBigRoundStart();
+            target.OnBigRoundStart();
+            hunter.OnSmallRoundStart();
+            target.OnSmallRoundStart();
+
+            var damageDream = hunter.Def.EmotionPool[0];
+            hunter.AddToHandOrSecond(damageDream);
+            var damagePlan = new List<PlannedAction>();
+            bool plannedDamage = SimpleAi.AddCard(damagePlan, hunter, damageDream, Facing.Up);
+            int baseDamage = hunter.EffectiveAttack;
+            int targetHp = target.Hp;
+            ActionRoundResolver.Resolve(s8, damagePlan, 1);
+            Check("梦境牌攻击伤害 +1", plannedDamage && target.Hp == targetHp - (baseDamage + 1));
+
+            // AI：同样走自动领牌和用牌接口
+            var s9 = NewState();
+            var ai = Spawn(s9, 1, CharacterLibrary.Warrior(), 3, 4, Facing.Up);
+            var foe = Spawn(s9, 2, Define("dream_foe", "靶子", 1, 3, AttackProfile.Melee()), 3, 2, Facing.Down);
+            ai.OnBigRoundStart();
+            foe.OnBigRoundStart();
+            ai.OnSmallRoundStart();
+            foe.OnSmallRoundStart();
+
+            var aiDream = ai.Def.EmotionPool[0];
+            ai.AddToHandOrSecond(aiDream);
+            var aiPlan = SimpleAi.Plan(s9, ai, foe);
+            Check("AI 会把梦境牌排进出牌", aiPlan.Any(a => a.Card == aiDream));
+
+            var s10 = NewState();
+            var auto = Spawn(s10, 1, CharacterLibrary.Warrior(), 3, 4, Facing.Up);
+            auto.OnBigRoundStart();
+            auto.OnSmallRoundStart();
+            auto.GainEmotion(0, 3);
+            var autoPick = EmotionDeck.AutoPick(auto);
+            Check("AI 自动领牌走同一接口", autoPick != null
+                && autoPick.Emotion == EmotionTag.Negative
+                && auto.PendingEmotionCards == 0
+                && (auto.Hand.Contains(autoPick) || auto.SecondZone.Contains(autoPick)));
+
+            // 回合驱动器也在小回合结束统一领牌，无头跑也能拿到梦境牌
+            var s11 = NewState();
+            var runnerHero = Spawn(s11, 1, CharacterLibrary.Warrior(), 3, 5, Facing.Up);
+            Spawn(s11, 2, CharacterLibrary.Archer(), 3, 1, Facing.Down);
+            runnerHero.GainEmotion(3, 0);
+            var runner = new BattleRunner(s11, _ => { });
+            runner.RunBigRound((c, sr) => new List<PlannedAction>(), 1);
+            Check("Runner 小回合结束统一领牌", runnerHero.PendingEmotionCards == 0
+                && runnerHero.Hand.Count(c => c.IsDreamCard) == 1);
 
             Console.WriteLine();
             Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");

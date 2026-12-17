@@ -1,3 +1,4 @@
+using System;
 using System.Collections.Generic;
 using Tianqi.Core.Cards;
 using Tianqi.Core.Grid;
@@ -45,8 +46,32 @@ namespace Tianqi.Core.Battle
             SpeedLeft = Panel.Speed;
         }
 
-        /// <summary>本小回合的手牌，每小回合开刷满</summary>
+        /// <summary>一区手牌上限</summary>
+        public const int HandCapacity = 10;
+
+        /// <summary>一区手牌。最左边几个位置固定留给基础牌，其余位置才能放别的牌</summary>
         public readonly List<CardDef> Hand = new List<CardDef>();
+
+        /// <summary>二区：一区放不下的牌和梦境牌溢出到这里，界面按页查看</summary>
+        public readonly List<CardDef> SecondZone = new List<CardDef>();
+
+        /// <summary>一区最左边留给基础牌的位置数：攻击×2、格挡、稍息、移动若干</summary>
+        public int ReservedBasicSlots => CardLibrary.BasicHandSize(Def != null ? Def.MoveCards : 0);
+
+        /// <summary>一区里除基础牌保留位之外，还能放几张别的牌</summary>
+        public int NonBasicSlots => HandCapacity > ReservedBasicSlots ? HandCapacity - ReservedBasicSlots : 0;
+
+        /// <summary>一区当前有几张非基础牌</summary>
+        public int NonBasicInHandCount
+        {
+            get
+            {
+                int n = 0;
+                for (int i = 0; i < Hand.Count; i++)
+                    if (!Hand[i].IsBasic) n++;
+                return n;
+            }
+        }
 
         /// <summary>开局选好的两个技能</summary>
         public readonly List<CardDef> Skills = new List<CardDef>();
@@ -122,12 +147,14 @@ namespace Tianqi.Core.Battle
         /// <summary>每大回合的消耗牌总数</summary>
         public int ConsumablePerBigRound = 3;
 
-        /// <summary>手上同时最多几张消耗牌</summary>
+        /// <summary>一区+二区合计最多几张消耗牌</summary>
         public int MaxConsumablesInHand = 2;
 
-        /// <summary>大回合开始：重置速度池与消耗牌</summary>
+        /// <summary>大回合开始：重置速度池与消耗牌。上一大回合没用掉的消耗牌不跨回合带走</summary>
         public void OnBigRoundStart()
         {
+            Hand.RemoveAll(c => c.Kind == CardKind.Consumable);
+            SecondZone.RemoveAll(c => c.Kind == CardKind.Consumable);
             SpeedLeft = EffectiveSpeed;
             ConsumableLeft = ConsumablePerBigRound;
         }
@@ -194,29 +221,128 @@ namespace Tianqi.Core.Battle
 
         private void RefillHand()
         {
+            // 一区的非基础牌留下；基础牌每小回合重新补在最左边
+            var carry = new List<CardDef>();
+            for (int i = 0; i < Hand.Count; i++)
+                if (!Hand[i].IsBasic) carry.Add(Hand[i]);
+
+            // 基础牌只认一区最左边的保留位，不该出现在二区
+            SecondZone.RemoveAll(c => c.IsBasic);
+
             Hand.Clear();
-            Hand.Add(CardLibrary.Attack);
-            Hand.Add(CardLibrary.Attack);
-            Hand.Add(CardLibrary.Block);
-            Hand.Add(CardLibrary.Rest);
+            var basics = CardLibrary.BasicHand(Def != null ? Def.MoveCards : 0);
+            for (int i = 0; i < basics.Length && Hand.Count < HandCapacity; i++)
+                Hand.Add(basics[i]);
 
-            int moveCards = Def.MoveCards > 0 ? Def.MoveCards : 1;
-            for (int i = 0; i < moveCards; i++) Hand.Add(CardLibrary.Move);
+            for (int i = 0; i < carry.Count; i++) AddToHandOrSecond(carry[i]);
 
-            // 技能：CD 归零才进手，否则这轮扣一格
+            // 技能：已经在一区或二区的不重复加；不在的才按冷却返回
             for (int i = 0; i < Skills.Count; i++)
             {
                 var skill = Skills[i];
+                if (skill == null) continue;
+                if (Hand.Contains(skill) || SecondZone.Contains(skill)) continue;
+
                 Cooldowns.TryGetValue(skill.Id, out int cd);
-                if (cd <= 0) Hand.Add(skill);
+                if (cd <= 0) AddToHandOrSecond(skill);
                 else Cooldowns[skill.Id] = cd - 1;
             }
 
-            // 消耗牌：手上补到上限，受本大回合余量限制
+            // 消耗牌：本大回合余量和一区+二区总数一起限制
             if (ConsumableCard != null)
             {
-                int n = ConsumableLeft < MaxConsumablesInHand ? ConsumableLeft : MaxConsumablesInHand;
-                for (int i = 0; i < n; i++) Hand.Add(ConsumableCard);
+                int held = CountHeld(CardKind.Consumable);
+                int target = Math.Min(ConsumableLeft, MaxConsumablesInHand);
+                for (int i = held; i < target; i++) AddToHandOrSecond(ConsumableCard);
+            }
+
+            // 固定牌补完以后，一区还有空位就从二区补进来
+            while (SecondZone.Count > 0 && Hand.Count < HandCapacity && NonBasicInHandCount < NonBasicSlots)
+            {
+                var card = SecondZone[0];
+                SecondZone.RemoveAt(0);
+                Hand.Add(card);
+            }
+        }
+
+        /// <summary>
+        /// 获得一张牌。一区还没满、且不是基础牌保留位，就进一区；否则进二区。
+        /// 抽到新牌、撤销回手、技能返回都走这里，保证两个区的规则一致
+        /// </summary>
+        public void AddToHandOrSecond(CardDef card)
+        {
+            if (card == null) return;
+
+            if (card.IsBasic)
+            {
+                if (Hand.Count < HandCapacity && CountBasicInHand() < ReservedBasicSlots)
+                {
+                    Hand.Add(card);
+                    OrderBasicsToFront();
+                }
+                else
+                {
+                    SecondZone.Add(card);
+                }
+                return;
+            }
+
+            if (Hand.Count < HandCapacity && NonBasicInHandCount < NonBasicSlots)
+                Hand.Add(card);
+            else
+                SecondZone.Add(card);
+        }
+
+        /// <summary>一区里基础牌的数量</summary>
+        public int CountBasicInHand()
+        {
+            int n = 0;
+            for (int i = 0; i < Hand.Count; i++)
+                if (Hand[i].IsBasic) n++;
+            return n;
+        }
+
+        /// <summary>把两个区里某一类的牌数出来</summary>
+        private int CountHeld(CardKind kind)
+        {
+            int n = 0;
+            for (int i = 0; i < Hand.Count; i++)
+                if (Hand[i].Kind == kind) n++;
+            for (int i = 0; i < SecondZone.Count; i++)
+                if (SecondZone[i].Kind == kind) n++;
+            return n;
+        }
+
+        /// <summary>基础牌固定排在一区最左边：攻击 → 格挡 → 稍息 → 移动</summary>
+        private void OrderBasicsToFront()
+        {
+            var basics = new List<CardDef>();
+            for (int i = Hand.Count - 1; i >= 0; i--)
+            {
+                if (!Hand[i].IsBasic) continue;
+                basics.Add(Hand[i]);
+                Hand.RemoveAt(i);
+            }
+
+            basics.Sort((a, b) =>
+            {
+                int ra = BasicRank(a);
+                int rb = BasicRank(b);
+                return ra != rb ? ra.CompareTo(rb) : string.CompareOrdinal(a.Id, b.Id);
+            });
+
+            Hand.InsertRange(0, basics);
+        }
+
+        private static int BasicRank(CardDef card)
+        {
+            switch (card.Kind)
+            {
+                case CardKind.Attack: return 0;
+                case CardKind.Block: return 1;
+                case CardKind.Rest: return 2;
+                case CardKind.Move: return 3;
+                default: return 4;
             }
         }
 
@@ -251,12 +377,12 @@ namespace Tianqi.Core.Battle
             return false;
         }
 
-        /// <summary>撤销一张已排入的牌：还手牌、退速度、退槽位、清冷却</summary>
+        /// <summary>撤销一张已排入的牌：还手牌、退速度、退槽位、清冷却。梦境牌也照常还回来</summary>
         public void RefundCard(CardDef card, SlotMask taken)
         {
             if (card == null) return;
 
-            Hand.Add(card);
+            AddToHandOrSecond(card);
 
             SpeedLeft += card.SpeedCost;
             if (SpeedLeft > EffectiveSpeed) SpeedLeft = EffectiveSpeed;
