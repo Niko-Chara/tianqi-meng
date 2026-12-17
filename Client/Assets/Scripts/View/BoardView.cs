@@ -20,6 +20,48 @@ namespace Tianqi.Client
         private const int PlayerId = 1;
         private const int SmallRoundsPerBig = 5;
 
+        // ---- 2.5D 灰盒表现参数 ----
+
+        /// <summary>正交相机俯角（度）。规则口径约 45°，留成常量方便调</summary>
+        private const float CameraPitch = 45f;
+
+        /// <summary>相机到棋盘中心的距离。正交投影下只影响裁剪，不影响大小</summary>
+        private const float CameraDistance = 12f;
+
+        /// <summary>还没进战斗 / 还没适配时的默认正交大小</summary>
+        private const float CameraDefaultOrthoSize = 4.8f;
+
+        /// <summary>
+        /// 座位视角的偏航角：1、2 号相对，3、4 号按 90° 一档预留。
+        /// 这轮只做 1v1，灰盒用 F2 临时切 1/2 号视角。
+        /// </summary>
+        private static readonly float[] SeatYaws = { 0f, 180f, 90f, 270f };
+
+        /// <summary>格子方块边长，格子之间留一条缝</summary>
+        private const float CellVisualSize = 0.9f;
+
+        /// <summary>普通格子的顶面高度</summary>
+        private const float CellHeight = 0.08f;
+
+        /// <summary>障碍格抬高的高度，明显高于普通格子</summary>
+        private const float ObstacleHeight = 0.55f;
+
+        /// <summary>格子顶面那一薄层的厚度</summary>
+        private const float CellTopThickness = 0.025f;
+
+        /// <summary>格子侧面的压暗系数，让抬高块能看出体积</summary>
+        private const float CellBodyShade = 0.55f;
+
+        /// <summary>单位立牌中心站在格子上方的高度</summary>
+        private const float UnitCenterHeight = 0.62f;
+
+        /// <summary>朝向条贴在棋盘 XZ 平面上的高度</summary>
+        private const float FacingBarY = 0.12f;
+        private const float FacingBarWidth = 0.10f;
+        private const float FacingBarThickness = 0.045f;
+        private const float FacingBarLength = 0.34f;
+        private const float FacingBarOffset = 0.38f;
+
         /// <summary>手牌区左右留给槽位面板 / 开打按钮的宽度</summary>
         private const float HandLeftReserve = 210f;
         private const float HandRightReserve = 200f;
@@ -35,13 +77,28 @@ namespace Tianqi.Client
 
         private BattleState _state;
         private Combatant _player;
-        private Sprite _cellSprite;
         private Sprite _unitSprite;
-        private Sprite _barSprite;
 
+        /// <summary>灰盒方块共用的无光照材质，颜色走 MaterialPropertyBlock</summary>
+        private Material _boxMaterial;
+        private MaterialPropertyBlock _boxBlock;
+
+        /// <summary>棋盘格子顶面（XZ，y = CellHeight），屏幕取格用射线和它求交</summary>
+        private static readonly Plane BoardPlane = new Plane(Vector3.up, CellHeight);
+
+        /// <summary>灰盒方块的 _Color 属性</summary>
+        private static readonly int BoxColorId = Shader.PropertyToID("_Color");
+
+        /// <summary>棋盘与单位在 XZ 平面上的格子贴图（顶面 + 侧面两块）</summary>
+        private readonly Dictionary<int, CellVisual> _cellRenderers = new Dictionary<int, CellVisual>();
         private readonly Dictionary<int, GameObject> _unitObjects = new Dictionary<int, GameObject>();
         private readonly Dictionary<int, GameObject> _facingObjects = new Dictionary<int, GameObject>();
-        private readonly Dictionary<int, SpriteRenderer> _cellRenderers = new Dictionary<int, SpriteRenderer>();
+
+        /// <summary>灰盒当前相机座位：0 = 1 号座位，1 = 2 号座位。3、4 号参数已留</summary>
+        private int _seatIndex;
+
+        /// <summary>最后一次手牌高度，F2 切座位后按它重算相机适配</summary>
+        private float _lastHandHeight;
 
         /// <summary>有自定义立绘的单位，渲染方式跟色块不一样</summary>
         private readonly HashSet<int> _customSprites = new HashSet<int>();
@@ -148,6 +205,13 @@ namespace Tianqi.Client
             public Color Color;
         }
 
+        /// <summary>一格的两块：顶面跟选中/范围颜色，侧面压暗，抬高块才有体积感</summary>
+        private class CellVisual
+        {
+            public MeshRenderer Top;
+            public MeshRenderer Body;
+        }
+
         private GUIStyle _labelStyle;
         private GUIStyle _unitStyle;
         private GUIStyle _buttonStyle;
@@ -184,9 +248,8 @@ namespace Tianqi.Client
 
         private void Start()
         {
-            _cellSprite = MakeRoundSprite(256, 48);
             _unitSprite = MakeCircleSprite(256);
-            _barSprite = MakeSprite();
+            _boxMaterial = CreateBoxMaterial();
 
             LoadCardTextures();
             SetupCamera();
@@ -220,6 +283,10 @@ namespace Tianqi.Client
         /// <summary>准备阶段结束，按选择摆好双方开始对局</summary>
         private void BuildBattle()
         {
+            // 灰盒 F2 切座位只在当前对局有效，新局回到 1 号玩家视角
+            _seatIndex = 0;
+            SetupCamera();
+
             var template = _roster[_rosterIndex];
 
             _state = new BattleState(new GridMap(Size, Size));
@@ -326,10 +393,42 @@ namespace Tianqi.Client
             }
 
             cam.orthographic = true;
-            cam.orthographicSize = 4.8f;
+            cam.orthographicSize = CameraDefaultOrthoSize;
             cam.clearFlags = CameraClearFlags.SolidColor;
             cam.backgroundColor = new Color(0.07f, 0.07f, 0.09f);
-            cam.transform.position = new Vector3((Size - 1) * 0.5f, (Size - 1) * 0.5f - 0.4f, -10f);
+
+            // 斜俯视：后排座位绕着棋盘转，棋盘中心就是世界原点
+            var rot = SeatRotation();
+            cam.transform.rotation = rot;
+            cam.transform.position = -(rot * Vector3.forward) * CameraDistance;
+        }
+
+        /// <summary>当前座位视角的相机旋转：俯角固定，绕 Y 旋转到对应座位</summary>
+        private Quaternion SeatRotation()
+            => Quaternion.Euler(CameraPitch, SeatYaws[_seatIndex % SeatYaws.Length], 0f);
+
+        /// <summary>灰盒验收临时功能：F2 在 1 号 / 2 号座位视角之间切换，以后可删</summary>
+        private void ToggleGreyboxSeat()
+        {
+            _seatIndex = _seatIndex == 0 ? 1 : 0;
+
+            ApplySeatView();
+
+            // 结算界面不走 DrawHand，这里按最后一次手牌高度马上重算一次适配
+            if (_phase == Phase.Battle) FitBattleCamera(_lastHandHeight);
+        }
+
+        /// <summary>按当前座位摆相机和单位立牌朝向；3、4 号座位参数已留，这轮不做 4 人流程</summary>
+        private void ApplySeatView()
+        {
+            var cam = Camera.main;
+            if (cam == null) return;
+
+            var rot = SeatRotation();
+            cam.orthographic = true;
+            cam.transform.rotation = rot;
+            cam.transform.position = -(rot * Vector3.forward) * CameraDistance;
+            FaceUnitsToCamera();
         }
 
         private static Combatant Spawn(int id, CharacterDef def, int x, int y, Facing facing)
@@ -342,16 +441,23 @@ namespace Tianqi.Client
                 for (int x = 0; x < Size; x++)
                 {
                     var pos = new GridPos(x, y);
-                    var go = new GameObject($"cell_{x}_{y}");
-                    go.transform.SetParent(transform, false);
-                    go.transform.position = World(pos);
-                    go.transform.localScale = Vector3.one * 0.9f;
+                    bool blocked = _state != null && _state.Map.IsBlocked(pos);
+                    float height = blocked ? ObstacleHeight : CellHeight;
+                    float bodyHeight = height - CellTopThickness;
 
-                    var sr = go.AddComponent<SpriteRenderer>();
-                    sr.sprite = _cellSprite;
-                    sr.color = CellColor(pos);
+                    var body = CreateBox(
+                        $"cell_body_{x}_{y}",
+                        new Vector3(CellVisualSize, bodyHeight, CellVisualSize),
+                        World(pos) + Vector3.up * (bodyHeight * 0.5f),
+                        Dim(CellColor(pos), CellBodyShade));
 
-                    _cellRenderers[Key(pos)] = sr;
+                    var top = CreateBox(
+                        $"cell_{x}_{y}",
+                        new Vector3(CellVisualSize, CellTopThickness, CellVisualSize),
+                        World(pos) + Vector3.up * (height - CellTopThickness * 0.5f),
+                        CellColor(pos));
+
+                    _cellRenderers[Key(pos)] = new CellVisual { Top = top, Body = body };
                 }
             }
         }
@@ -378,7 +484,7 @@ namespace Tianqi.Client
             {
                 var go = new GameObject($"unit_{c.Id}");
                 go.transform.SetParent(transform, false);
-                go.transform.position = World(c.Pos);
+                go.transform.position = UnitWorld(c.Pos);
                 go.transform.localScale = Vector3.one * 0.9f;
 
                 var sr = go.AddComponent<SpriteRenderer>();
@@ -400,37 +506,18 @@ namespace Tianqi.Client
 
                 _unitObjects[c.Id] = go;
 
-                // 朝向指示条，不挂在单位下面，免得被父级缩放带歪
-                var dirGo = new GameObject($"facing_{c.Id}");
-                dirGo.transform.SetParent(transform, false);
-                dirGo.transform.localScale = new Vector3(0.1f, 0.34f, 1f);
+                // 朝向指示条贴在棋盘 XZ 平面上，不挂在单位下面，免得跟着 billboard 一起立起来
+                var dirBar = CreateBox(
+                    $"facing_{c.Id}",
+                    new Vector3(FacingBarWidth, FacingBarThickness, FacingBarLength),
+                    UnitWorld(c.Pos),
+                    new Color(1f, 0.95f, 0.55f, 1f));
 
-                var dirSr = dirGo.AddComponent<SpriteRenderer>();
-                dirSr.sprite = _barSprite;
-                dirSr.color = new Color(1f, 0.95f, 0.55f, 0.85f);
-                dirSr.sortingOrder = 1;
-
-                _facingObjects[c.Id] = dirGo;
+                _facingObjects[c.Id] = dirBar.gameObject;
             }
 
             SyncUnits();
-        }
-
-        /// <summary>朝向映射成 Z 轴旋转角。Unity 2D 里 Up 是 0°，顺时针为负</summary>
-        private static float FacingAngle(Facing f)
-        {
-            switch (f)
-            {
-                case Facing.Up: return 0f;
-                case Facing.UpRight: return -45f;
-                case Facing.Right: return -90f;
-                case Facing.DownRight: return -135f;
-                case Facing.Down: return 180f;
-                case Facing.DownLeft: return 135f;
-                case Facing.Left: return 90f;
-                case Facing.UpLeft: return 45f;
-                default: return 0f;
-            }
+            FaceUnitsToCamera();
         }
 
         // ------------------------------------------------------------ 回合流程
@@ -690,7 +777,7 @@ namespace Tianqi.Client
 
                 _floats.Add(new FloatText
                 {
-                    World = World(c.Pos) + new Vector3(0f, 0.45f, 0f),
+                    World = UnitWorld(c.Pos) + Vector3.up * 0.45f,
                     Text = delta.ToString(),
                     Life = 1.2f,
                     MaxLife = 1.2f,
@@ -715,11 +802,40 @@ namespace Tianqi.Client
 
         // ------------------------------------------------------------ 输入
 
+        private bool TryPickCellUnderPointer(out GridPos cell)
+            => TryPickCell(Input.mousePosition, out cell);
+
+        /// <summary>
+        /// 屏幕坐标 → 棋盘格：相机射线与棋盘格子顶面（XZ）求交，再按格子中心取整。
+        /// 点击、选牌预览、弹反选方向都走这里，保证是同一个格。
+        /// </summary>
+        private bool TryPickCell(Vector3 screenPos, out GridPos cell)
+        {
+            cell = GridPos.Invalid;
+
+            var cam = Camera.main;
+            if (cam == null) return false;
+
+            var ray = cam.ScreenPointToRay(screenPos);
+            if (!BoardPlane.Raycast(ray, out float distance)) return false;
+
+            var hit = ray.GetPoint(distance);
+            int x = Mathf.RoundToInt(hit.x + (Size - 1) * 0.5f);
+            int y = Mathf.RoundToInt((Size - 1) * 0.5f - hit.z);
+            if (x < 0 || x >= Size || y < 0 || y >= Size) return false;
+
+            cell = new GridPos(x, y);
+            return true;
+        }
+
         private void Update()
         {
             TickFloats();
 
             if (Input.GetKeyDown(KeyCode.Tab)) _showLog = !_showLog;
+
+            // 灰盒验收临时功能：F2 在 1 号 / 2 号座位视角之间切换，以后可删
+            if (Input.GetKeyDown(KeyCode.F2)) ToggleGreyboxSeat();
 
             if (_phase != Phase.Battle || _gameOver) return;
 
@@ -746,26 +862,17 @@ namespace Tianqi.Client
                 }
                 else if (Input.GetMouseButtonDown(0))
                 {
-                    var counterCam = Camera.main;
-                    if (counterCam != null)
+                    if (TryPickCellUnderPointer(out var cell))
                     {
-                        var cw = counterCam.ScreenToWorldPoint(Input.mousePosition);
-                        int cx = Mathf.RoundToInt(cw.x);
-                        int cy = Size - 1 - Mathf.RoundToInt(cw.y);
-
-                        if (cx >= 0 && cx < Size && cy >= 0 && cy < Size)
+                        if (cell == _player.Pos)
                         {
-                            var cell = new GridPos(cx, cy);
-                            if (cell == _player.Pos)
-                            {
-                                EndCounterChoice(null); // 点自己脚下 = 用默认朝向
-                            }
-                            else
-                            {
-                                int cdx = cell.X - _player.Pos.X;
-                                int cdy = cell.Y - _player.Pos.Y;
-                                EndCounterChoice(SnapToOrthogonal(cdx, cdy, _player.Facing));
-                            }
+                            EndCounterChoice(null); // 点自己脚下 = 用默认朝向
+                        }
+                        else
+                        {
+                            int cdx = cell.X - _player.Pos.X;
+                            int cdy = cell.Y - _player.Pos.Y;
+                            EndCounterChoice(SnapToOrthogonal(cdx, cdy, _player.Facing));
                         }
                     }
                 }
@@ -804,15 +911,8 @@ namespace Tianqi.Client
             for (int i = 0; i < _uiBlockers.Count; i++)
                 if (_uiBlockers[i].Contains(guiMouse)) return;
 
-            var cam = Camera.main;
-            if (cam == null) return;
-
-            var world = cam.ScreenToWorldPoint(Input.mousePosition);
-            int x = Mathf.RoundToInt(world.x);
-            int y = Size - 1 - Mathf.RoundToInt(world.y);
-            if (x < 0 || x >= Size || y < 0 || y >= Size) return;
-
-            OnCellClicked(new GridPos(x, y));
+            if (!TryPickCellUnderPointer(out var picked)) return;
+            OnCellClicked(picked);
         }
 
         private void OnCellClicked(GridPos pos)
@@ -1082,25 +1182,13 @@ namespace Tianqi.Client
             int mdy = 0;
             bool hasCell = false;
 
-            var cam = Camera.main;
-            if (cam != null)
+            if (TryPickCellUnderPointer(out var cell) && cell != _player.Pos)
             {
-                var world = cam.ScreenToWorldPoint(Input.mousePosition);
-                int mx = Mathf.RoundToInt(world.x);
-                int my = Size - 1 - Mathf.RoundToInt(world.y);
+                mdx = cell.X - _player.Pos.X;
+                mdy = cell.Y - _player.Pos.Y;
+                hasCell = true;
 
-                if (mx >= 0 && mx < Size && my >= 0 && my < Size)
-                {
-                    var cell = new GridPos(mx, my);
-                    if (cell != _player.Pos)
-                    {
-                        mdx = cell.X - _player.Pos.X;
-                        mdy = cell.Y - _player.Pos.Y;
-                        hasCell = true;
-
-                        if (Directions.TryFromOffset(mdx, mdy, out var d)) dir = d;
-                    }
-                }
+                if (Directions.TryFromOffset(mdx, mdy, out var d)) dir = d;
             }
 
             // 移动牌斜着走不了的话，鼠标斜角也要吸到正方向
@@ -1148,15 +1236,25 @@ namespace Tianqi.Client
             RefreshCells();
         }
 
-        /// <summary>把某个单位的朝向指示条摆到指定方向</summary>
+        /// <summary>棋盘方向 → 世界 XZ 方向。棋盘 Y 向下，这里的世界 Z 与它反向</summary>
+        private static Vector3 FacingWorldDir(Facing facing)
+        {
+            Directions.ToOffset(facing, out int dx, out int dy);
+            return new Vector3(dx, 0f, -dy);
+        }
+
+        /// <summary>把某个单位的朝向指示条摆到指定方向，条贴在棋盘 XZ 平面上</summary>
         private void PlaceFacingBar(int id, Facing facing)
         {
             if (!_facingObjects.TryGetValue(id, out var bar)) return;
             if (!_unitObjects.TryGetValue(id, out var unit)) return;
 
-            Directions.ToOffset(facing, out int dx, out int dy);
-            bar.transform.position = unit.transform.position + new Vector3(dx * 0.38f, -dy * 0.38f, 0f);
-            bar.transform.rotation = Quaternion.Euler(0f, 0f, FacingAngle(facing));
+            var dir = FacingWorldDir(facing);
+            var cursor = unit.transform.position;
+
+            // 高度固定在盘面上方，只跟着单位的 X/Z 走
+            bar.transform.position = new Vector3(cursor.x, FacingBarY, cursor.z) + dir * FacingBarOffset;
+            bar.transform.rotation = Quaternion.LookRotation(dir, Vector3.up);
         }
 
         private void MovePlayerFacingBar(Facing facing) => PlaceFacingBar(PlayerId, facing);
@@ -1174,25 +1272,12 @@ namespace Tianqi.Client
 
             Facing dir = _awaitCounter.Facing;
 
-            var cam = Camera.main;
-            if (cam != null)
+            if (TryPickCellUnderPointer(out var cell) && cell != _player.Pos)
             {
-                var world = cam.ScreenToWorldPoint(Input.mousePosition);
-                int mx = Mathf.RoundToInt(world.x);
-                int my = Size - 1 - Mathf.RoundToInt(world.y);
-
-                if (mx >= 0 && mx < Size && my >= 0 && my < Size)
-                {
-                    var cell = new GridPos(mx, my);
-
-                    if (cell != _player.Pos)
-                    {
-                        int dx = cell.X - _player.Pos.X;
-                        int dy = cell.Y - _player.Pos.Y;
-                        if (Directions.TryFromOffset(dx, dy, out var d)) dir = d;
-                        if (!Directions.IsOrthogonal(dir)) dir = SnapToOrthogonal(dx, dy, _awaitCounter.Facing);
-                    }
-                }
+                int dx = cell.X - _player.Pos.X;
+                int dy = cell.Y - _player.Pos.Y;
+                if (Directions.TryFromOffset(dx, dy, out var d)) dir = d;
+                if (!Directions.IsOrthogonal(dir)) dir = SnapToOrthogonal(dx, dy, _awaitCounter.Facing);
             }
 
             _rangeCells.Clear();
@@ -1220,13 +1305,24 @@ namespace Tianqi.Client
 
         // ------------------------------------------------------------ 渲染
 
+        /// <summary>单位立牌（自定义立绘或圆形色块）对齐相机朝向，保持正对镜头</summary>
+        private void FaceUnitsToCamera()
+        {
+            var cam = Camera.main;
+            if (cam == null) return;
+
+            var rot = cam.transform.rotation;
+            foreach (var kv in _unitObjects)
+                if (kv.Value != null) kv.Value.transform.rotation = rot;
+        }
+
         private void SyncUnits(bool movePosition = true)
         {
             foreach (var c in _state.Combatants)
             {
                 if (!_unitObjects.TryGetValue(c.Id, out var go)) continue;
 
-                if (movePosition) go.transform.position = World(c.Pos);
+                if (movePosition) go.transform.position = UnitWorld(c.Pos);
 
                 bool custom = _customSprites.Contains(c.Id);
                 go.transform.localScale = Vector3.one * (custom ? 0.92f : (c.Id == PlayerId ? 0.68f : 0.58f));
@@ -1256,13 +1352,7 @@ namespace Tianqi.Client
                 }
 
                 dirGo.SetActive(true);
-
-                Directions.ToOffset(c.Facing, out int dx, out int dy);
-
-                // Grid 的 y 向下，Unity 的 y 向上，取负
-                var basePos = go.transform.position;
-                dirGo.transform.position = basePos + new Vector3(dx * 0.38f, -dy * 0.38f, 0f);
-                dirGo.transform.rotation = Quaternion.Euler(0f, 0f, FacingAngle(c.Facing));
+                PlaceFacingBar(c.Id, c.Facing);
             }
         }
 
@@ -1273,10 +1363,15 @@ namespace Tianqi.Client
                 int key = kv.Key;
                 var p = new GridPos(key % Size, key / Size);
 
-                if (key == Key(_selected)) kv.Value.color = new Color(0.42f, 0.42f, 0.58f);
-                else if (_rangeCells.Contains(key)) kv.Value.color = new Color(0.55f, 0.26f, 0.28f);
-                else if (_moveCells.Contains(key)) kv.Value.color = new Color(0.22f, 0.40f, 0.32f);
-                else kv.Value.color = CellColor(p);
+                Color color;
+                if (key == Key(_selected)) color = new Color(0.42f, 0.42f, 0.58f);
+                else if (_rangeCells.Contains(key)) color = new Color(0.55f, 0.26f, 0.28f);
+                else if (_moveCells.Contains(key)) color = new Color(0.22f, 0.40f, 0.32f);
+                else color = CellColor(p);
+
+                // 顶面保留原来的格子颜色逻辑，侧面压暗，抬高块看起来才有厚度
+                SetBoxColor(kv.Value.Top, color);
+                SetBoxColor(kv.Value.Body, Dim(color, CellBodyShade));
             }
         }
 
@@ -1684,8 +1779,8 @@ namespace Tianqi.Client
         /// <summary>攻击特效：打中画红线，被挡画蓝线</summary>
         private void PlayHitFx(AttackEvent ev)
         {
-            var from = World(ev.From);
-            var to = World(ev.To);
+            var from = UnitWorld(ev.From);
+            var to = UnitWorld(ev.To);
 
             if (from == to) return;
 
@@ -1736,7 +1831,7 @@ namespace Tianqi.Client
             float t = 0f;
 
             var ends = new Dictionary<int, Vector3>();
-            foreach (var c in _state.Combatants) ends[c.Id] = World(c.Pos);
+            foreach (var c in _state.Combatants) ends[c.Id] = UnitWorld(c.Pos);
 
             while (t < 1f)
             {
@@ -1792,7 +1887,7 @@ namespace Tianqi.Client
                 // 血条跟着单位当前的实际位置走，移动动画过程中别提前跳到终点
                 var anchor = _unitObjects.TryGetValue(c.Id, out var unitGo)
                     ? unitGo.transform.position
-                    : World(c.Pos);
+                    : UnitWorld(c.Pos);
 
                 var screen = cam.WorldToScreenPoint(anchor + new Vector3(0f, 0.55f, 0f));
                 float x = screen.x - 26f;
@@ -1854,6 +1949,7 @@ namespace Tianqi.Client
             }
 
             float y = Screen.height - 16f - h;
+            _lastHandHeight = h;
 
             // 手牌变高后把棋盘收进手牌上方
             FitBattleCamera(h);
@@ -2011,27 +2107,55 @@ namespace Tianqi.Client
             }
         }
 
-        /// <summary>跟着手牌高度把棋盘收进手牌上方，别让最后一排被挡住</summary>
+        /// <summary>
+        /// 跟着手牌高度把棋盘收进顶部 UI 和手牌之间。
+        /// 相机是斜俯视，用相机自身的右/上轴算棋盘投影范围，再摆位置和正交大小，
+        /// 不假设屏幕横纵轴等于棋盘横纵轴。
+        /// </summary>
         private void FitBattleCamera(float h)
         {
             var cam = Camera.main;
             if (cam == null) return;
 
+            var rot = SeatRotation();
+            cam.orthographic = true;
+            cam.transform.rotation = rot;
+
             float H = Screen.height;
             float handTop = 16f + h;
             float boardBottom = handTop + 40f; // 给「已排」条留位置
             float regionHeight = Mathf.Max(120f, H - BattleTopUi - boardBottom);
-            const float boardWorldHeight = 6.9f;
-
-            float pixelsPerUnit = regionHeight / boardWorldHeight;
             float regionCenterFromBottom = (boardBottom + (H - BattleTopUi)) * 0.5f;
 
-            cam.orthographic = true;
+            // 棋盘（含抬高的障碍块）在相机右/上轴上的半宽高
+            Vector3 right = rot * Vector3.right;
+            Vector3 up = rot * Vector3.up;
+            float half = Size * 0.5f;
+            float halfBlock = ObstacleHeight * 0.5f;
+            float boardHalfW = (Mathf.Abs(right.x) + Mathf.Abs(right.z)) * half
+                + Mathf.Abs(right.y) * halfBlock;
+            float boardHalfH = (Mathf.Abs(up.x) + Mathf.Abs(up.z)) * half
+                + Mathf.Abs(up.y) * halfBlock;
+
+            const float margin = 18f;
+            float availW = Mathf.Max(160f, Screen.width - margin * 2f);
+            float availH = Mathf.Max(80f, regionHeight - margin * 2f);
+            float pixelsPerUnit = Mathf.Min(
+                availH / (2f * boardHalfH),
+                availW / (2f * boardHalfW));
+            if (pixelsPerUnit <= 0f) pixelsPerUnit = 1f;
+
             cam.orthographicSize = H / (2f * pixelsPerUnit);
-            cam.transform.position = new Vector3(
-                (Size - 1) * 0.5f,
-                3f - (regionCenterFromBottom - H * 0.5f) / pixelsPerUnit,
-                -10f);
+
+            // 把棋盘视觉中心摆在顶部 UI 和手牌之间的区域中心；横向区域是整屏，已经在屏幕中心
+            Vector3 boardCenter = Vector3.up * halfBlock;
+            float offsetRight = 0f;
+            float offsetUp = (regionCenterFromBottom - H * 0.5f) / pixelsPerUnit;
+
+            cam.transform.position = boardCenter
+                - rot * Vector3.forward * CameraDistance
+                - right * offsetRight
+                - up * offsetUp;
         }
 
         /// <summary>手牌位置和选中牌展开程度平滑过渡</summary>
@@ -2774,48 +2898,49 @@ namespace Tianqi.Client
 
         private static int Key(GridPos p) => p.Y * Size + p.X;
 
-        private static Vector3 World(GridPos p) => new Vector3(p.X, Size - 1 - p.Y, 0f);
+        /// <summary>棋盘坐标 → 世界坐标。棋盘铺在 XZ 平面：X 向右，棋盘 Y 向下对应世界 -Z</summary>
+        private static Vector3 World(GridPos p)
+            => new Vector3(p.X - (Size - 1) * 0.5f, 0f, (Size - 1) * 0.5f - p.Y);
 
-        private static Sprite MakeSprite()
+        /// <summary>单位立牌中心：站在格子上方，血条 / 飘字 / 攻击连线都从这上面起</summary>
+        private static Vector3 UnitWorld(GridPos p) => World(p) + Vector3.up * UnitCenterHeight;
+
+        /// <summary>灰盒统一材质：无光照素色，颜色靠 MaterialPropertyBlock 分别上</summary>
+        private static Material CreateBoxMaterial()
         {
-            const int n = 32;
-            var tex = new Texture2D(n, n) { filterMode = FilterMode.Point };
-            var pixels = new Color[n * n];
-            for (int i = 0; i < pixels.Length; i++) pixels[i] = Color.white;
-            tex.SetPixels(pixels);
-            tex.Apply();
-
-            return Sprite.Create(tex, new Rect(0, 0, n, n), new Vector2(0.5f, 0.5f), n);
+            var shader = Shader.Find("Unlit/Color");
+            if (shader == null) shader = Shader.Find("Sprites/Default");
+            if (shader == null) shader = Shader.Find("Standard");
+            return shader != null ? new Material(shader) : null;
         }
 
-        /// <summary>圆角方块，给格子用</summary>
-        private static Sprite MakeRoundSprite(int size, int radius)
+        /// <summary>建一个素色方块当棋盘 / 障碍 / 朝向条，去掉自带的碰撞体</summary>
+        private MeshRenderer CreateBox(string name, Vector3 size, Vector3 center, Color color)
         {
-            var tex = new Texture2D(size, size) { filterMode = FilterMode.Bilinear };
-            var pixels = new Color[size * size];
+            var go = GameObject.CreatePrimitive(PrimitiveType.Cube);
+            go.name = name;
+            go.transform.SetParent(transform, false);
 
-            for (int y = 0; y < size; y++)
-            {
-                for (int x = 0; x < size; x++)
-                {
-                    float dx = 0f;
-                    float dy = 0f;
+            var col = go.GetComponent<Collider>();
+            if (col != null) Destroy(col);
 
-                    if (x < radius) dx = radius - x;
-                    else if (x >= size - radius) dx = x - (size - radius - 1);
+            var mr = go.GetComponent<MeshRenderer>();
+            if (mr != null && _boxMaterial != null) mr.sharedMaterial = _boxMaterial;
 
-                    if (y < radius) dy = radius - y;
-                    else if (y >= size - radius) dy = y - (size - radius - 1);
+            go.transform.localScale = size;
+            go.transform.position = center;
+            SetBoxColor(mr, color);
+            return mr;
+        }
 
-                    bool outside = dx * dx + dy * dy > radius * radius;
-                    pixels[y * size + x] = outside ? Color.clear : Color.white;
-                }
-            }
+        private void SetBoxColor(Renderer r, Color color)
+        {
+            if (r == null) return;
+            if (_boxBlock == null) _boxBlock = new MaterialPropertyBlock();
 
-            tex.SetPixels(pixels);
-            tex.Apply();
-
-            return Sprite.Create(tex, new Rect(0, 0, size, size), new Vector2(0.5f, 0.5f), size);
+            r.GetPropertyBlock(_boxBlock);
+            _boxBlock.SetColor(BoxColorId, color);
+            r.SetPropertyBlock(_boxBlock);
         }
 
         /// <summary>圆形，给单位用</summary>
