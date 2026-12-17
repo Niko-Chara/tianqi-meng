@@ -415,10 +415,10 @@ namespace Tianqi.Core.Battle
 
         // ------------------------------------------------------------ 情感
 
-        /// <summary>正面情感：打中人、格挡成功会涨</summary>
+        /// <summary>正面情感（美梦）：命中、弹反、拼刀/精准成功等事件会涨</summary>
         public int PositiveEmotion;
 
-        /// <summary>负面情感：被打、攻击落空、被化解会涨</summary>
+        /// <summary>负面情感（噩梦）：被击中、被弹反/格挡、拼刀/精准失败等事件会涨</summary>
         public int NegativeEmotion;
 
         /// <summary>当前情感等级，0 级起步</summary>

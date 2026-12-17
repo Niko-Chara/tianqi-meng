@@ -56,6 +56,13 @@ namespace Tianqi.Core.Battle
 
             /// <summary>拼刀判定用，被抵消的原因描述</summary>
             public string CancelReason;
+
+            /// <summary>
+            /// 命中时不记情感点。
+            /// 触发攻击（放置物）先不算情感，后面做暗器/放置物专属规则时再补；
+            /// 弹反后的反击、精准交互的后续命中也不另算普通命中
+            /// </summary>
+            public bool SuppressHitMood;
         }
 
         public static RoundResult Resolve(BattleState state, IEnumerable<PlannedAction> actions, int actionRound)
@@ -142,14 +149,13 @@ namespace Tianqi.Core.Battle
         private static void ResolveBucket(BattleState state, List<AttackInstance> bucket, int actionRound, RoundResult result)
         {
             var explosions = new List<AttackInstance>();
-            PairUp(state, bucket, explosions);
+            PairUp(state, bucket, explosions, actionRound);
 
             foreach (var atk in bucket)
             {
                 if (atk.Nullified)
                 {
                     result.Log.Add($"{atk.Actor} 的{atk.Profile.Kind}攻击被化解{(string.IsNullOrEmpty(atk.CancelReason) ? "" : "：" + atk.CancelReason)}");
-                    Mood(atk.Actor, 0, 1);
                     continue;
                 }
                 LandAttack(state, atk, actionRound, false, result);
@@ -165,7 +171,7 @@ namespace Tianqi.Core.Battle
         }
 
         /// <summary>两两配对判定交互</summary>
-        private static void PairUp(BattleState state, List<AttackInstance> bucket, List<AttackInstance> explosions)
+        private static void PairUp(BattleState state, List<AttackInstance> bucket, List<AttackInstance> explosions, int actionRound)
         {
             for (int i = 0; i < bucket.Count; i++)
             {
@@ -182,7 +188,7 @@ namespace Tianqi.Core.Battle
                     bool bSmall = b.Profile.Kind == AttackKind.SmallProjectile;
 
                     if (aMelee && bMelee)
-                        Clash(a, b);
+                        Clash(a, b, state, actionRound);
                     else if (aMelee && bSmall)
                         PreciseAttack(b, a);
                     else if (bMelee && aSmall)
@@ -193,8 +199,12 @@ namespace Tianqi.Core.Battle
             }
         }
 
-        /// <summary>拼刀：双方都是近战，攻击范围相交，且相交格存在互为反向的方向标签</summary>
-        private static void Clash(AttackInstance a, AttackInstance b)
+        /// <summary>
+        /// 拼刀：双方都是近战，攻击范围相交，且相交格存在互为反向的方向标签。
+        /// 情感：胜方+1美梦、败方+1噩梦；平手随机一方美梦+1、另一方噩梦+1。
+        /// 胜方打中对手的命中点由 LandAttack 按命中事件再算；这里只记胜负本身
+        /// </summary>
+        private static void Clash(AttackInstance a, AttackInstance b, BattleState state, int actionRound)
         {
             if (!HasRelativeTags(a, b)) return;
 
@@ -202,6 +212,9 @@ namespace Tianqi.Core.Battle
             {
                 b.Nullified = true;
                 b.CancelReason = $"拼刀输给 {a.Actor}，伤害差 {a.Damage - b.Damage}";
+                Mood(a.Actor, 1, 0);
+                Mood(b.Actor, 0, 1);
+
                 // 低者在高者范围内才吃差值
                 if (Contains(a.Cells, b.Actor.Pos))
                 {
@@ -212,6 +225,9 @@ namespace Tianqi.Core.Battle
             {
                 a.Nullified = true;
                 a.CancelReason = $"拼刀输给 {b.Actor}，伤害差 {b.Damage - a.Damage}";
+                Mood(b.Actor, 1, 0);
+                Mood(a.Actor, 0, 1);
+
                 if (Contains(b.Cells, a.Actor.Pos))
                 {
                     b.Damage = b.Damage - a.Damage;
@@ -223,18 +239,33 @@ namespace Tianqi.Core.Battle
                 b.Nullified = true;
                 a.CancelReason = "拼刀平手，双方无事";
                 b.CancelReason = "拼刀平手，双方无事";
+
+                // 平手随机分：一方美梦、一方噩梦。用稳定伪随机，回放可复现
+                bool aDreams = TieBreak(state, actionRound, a.Actor.Id) >= TieBreak(state, actionRound, b.Actor.Id);
+                Mood(aDreams ? a.Actor : b.Actor, 1, 0);
+                Mood(aDreams ? b.Actor : a.Actor, 0, 1);
             }
         }
 
-        /// <summary>精准攻击：近战迎击小型飞行物，同样看相交格的方向标签是否相对</summary>
+        /// <summary>
+        /// 精准攻击：近战迎击小型飞行物，同样看相交格的方向标签是否相对。
+        /// 情感整段只算一次：近战赢/同伤 近战+1美梦、飞行物+1噩梦；近战输反过来。
+        /// 后续谁命中都不再算普通命中
+        /// </summary>
         private static void PreciseAttack(AttackInstance projectile, AttackInstance melee)
         {
             if (!HasRelativeTags(projectile, melee)) return;
+
+            // 精准交互已经记过这一次，之后的命中不重复算命中情感
+            projectile.SuppressHitMood = true;
+            melee.SuppressHitMood = true;
 
             if (melee.Damage > projectile.Damage)
             {
                 projectile.Nullified = true;
                 projectile.CancelReason = $"被 {melee.Actor} 精准击落";
+                Mood(melee.Actor, 1, 0);
+                Mood(projectile.Actor, 0, 1);
             }
             else if (melee.Damage == projectile.Damage)
             {
@@ -242,11 +273,15 @@ namespace Tianqi.Core.Battle
                 melee.Nullified = true;
                 projectile.CancelReason = "精准攻击同伤，无事发生";
                 melee.CancelReason = "精准攻击同伤，无事发生";
+                Mood(melee.Actor, 1, 0);
+                Mood(projectile.Actor, 0, 1);
             }
             else
             {
                 melee.Nullified = true;
                 melee.CancelReason = $"迎击失败，被 {projectile.Actor} 的飞行物压制";
+                Mood(projectile.Actor, 1, 0);
+                Mood(melee.Actor, 0, 1);
             }
         }
 
@@ -269,9 +304,11 @@ namespace Tianqi.Core.Battle
             if (atk.Hits.Count == 0)
             {
                 result.Log.Add(atk.IsExplosion ? $"{atk.Actor} 的爆炸没有波及任何人" : $"{atk.Actor} 攻击落空");
-                Mood(atk.Actor, 0, 1);
                 return;
             }
+
+            // 同一次攻击，攻击方的命中美梦只记一次；每个被命中目标各记一次噩梦
+            bool attackerHitAwarded = false;
 
             foreach (var hit in atk.Hits)
             {
@@ -285,7 +322,6 @@ namespace Tianqi.Core.Battle
                 if (result.Immune.Contains(target.Id))
                 {
                     result.Log.Add($"{target} 本行动轮无敌，{atk.Actor} 的攻击落空");
-                    Mood(atk.Actor, 0, 1);
                     result.Attacks.Add(new AttackEvent
                     {
                         AttackerId = atk.Actor.Id,
@@ -365,10 +401,14 @@ namespace Tianqi.Core.Battle
 
                 int absorbed = ApplyDamage(target, dmg, result);
 
-                // 命中：攻击方涨正面，挨打方涨负面
-                if (dmg > 0)
+                // 命中按事件记，不看实际扣血；护盾吸收、锁血、后续轮减半格挡都算命中
+                if (!atk.SuppressHitMood)
                 {
-                    Mood(atk.Actor, 1, 0);
+                    if (!attackerHitAwarded)
+                    {
+                        Mood(atk.Actor, 1, 0);
+                        attackerHitAwarded = true;
+                    }
                     Mood(target, 0, 1);
                 }
 
@@ -454,7 +494,9 @@ namespace Tianqi.Core.Battle
                 IsProjectile = isProjectile,
                 Origin = origin,
                 Hits = hits,
-                Damage = (action.LockedDamage >= 0 ? action.LockedDamage : actor.EffectiveAttack) + action.Card.DamageBonus
+                Damage = (action.LockedDamage >= 0 ? action.LockedDamage : actor.EffectiveAttack) + action.Card.DamageBonus,
+                SuppressHitMood = action.Priority == ActionPriority.TriggeredAttack
+                    || action.Card == CardLibrary.Counter
             };
         }
 
@@ -827,7 +869,7 @@ namespace Tianqi.Core.Battle
         }
 
         /// <summary>
-        /// 情感结算。打中涨正面，被打 / 落空 / 被化解涨负面。
+        /// 情感结算入口。按事件记，不看扣血；具体加/扣由调用处决定。
         /// 升级换牌由 Combatant.GainEmotion 记账，这里只负责加减
         /// </summary>
         private static void Mood(Combatant who, int positive, int negative)
@@ -964,6 +1006,23 @@ namespace Tianqi.Core.Battle
             a.CancelReason = aLarge ? "撞上对方飞行物，引爆" : "与对方飞行物同归于尽";
             b.CancelReason = bLarge ? "撞上对方飞行物，引爆" : "与对方飞行物同归于尽";
 
+            // 情感按碰撞双方体型决定：小撞爆大 → 小方美梦、大方噩梦；大对大 → 双方噩梦
+            if (aLarge && bLarge)
+            {
+                Mood(a.Actor, 0, 1);
+                Mood(b.Actor, 0, 1);
+            }
+            else if (aLarge)
+            {
+                Mood(a.Actor, 0, 1);
+                Mood(b.Actor, 1, 0);
+            }
+            else if (bLarge)
+            {
+                Mood(b.Actor, 0, 1);
+                Mood(a.Actor, 1, 0);
+            }
+
             if (aLarge) explosions.Add(MakeExplosion(state, a, hitCell));
             if (bLarge) explosions.Add(MakeExplosion(state, b, hitCell));
         }
@@ -1035,7 +1094,8 @@ namespace Tianqi.Core.Battle
                 Hits = hits,
                 Damage = source.Damage,
                 Origin = center,
-                IsExplosion = true
+                IsExplosion = true,
+                SuppressHitMood = source.SuppressHitMood
             };
         }
     }

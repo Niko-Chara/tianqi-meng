@@ -1282,7 +1282,7 @@ namespace Tianqi.ConsoleApp
             var p7 = new List<PlannedAction>();
             Add(p7, misser, CardLibrary.Attack, Facing.Right);
             ActionRoundResolver.Resolve(s7, p7, 1);
-            Check("打空：攻击方涨负面", misser.NegativeEmotion == 1 && misser.PositiveEmotion == 0);
+            Check("打空：不再加情感", misser.NegativeEmotion == 0 && misser.PositiveEmotion == 0);
 
             // 格挡成功
             var s8 = NewState();
@@ -1301,6 +1301,219 @@ namespace Tianqi.ConsoleApp
             Check("格挡成功：挡的人涨正面", guarder.PositiveEmotion == 1);
             Check("被挡：攻击的人涨负面", striker.NegativeEmotion == 1);
             Check("格挡成功排出一张弹反", r8.ExtraActions.Count == 1 && r8.ExtraActions[0].Card == CardLibrary.Counter);
+
+            int strikerHpBeforeCounter = striker.Hp;
+            ActionRoundResolver.Resolve(s8, r8.ExtraActions, 2);
+            Check("弹反后的反击能打中", striker.Hp < strikerHpBeforeCounter);
+            Check("弹反整段只加一次：反击命中不再加情感",
+                guarder.PositiveEmotion == 1 && striker.NegativeEmotion == 1
+                && guarder.NegativeEmotion == 0 && striker.PositiveEmotion == 0);
+
+            // 护盾吸收也算命中，不看实际掉血
+            var sShield = NewState();
+            var shieldHitter = Spawn(sShield, 1, Define("shield_hitter", "护盾攻击方", 4, 3, AttackProfile.Melee()), 3, 4, Facing.Up);
+            var shieldTarget = Spawn(sShield, 2, Define("shield_target", "护盾靶子", 2, 3, AttackProfile.Melee()), 3, 3, Facing.Down);
+            shieldTarget.Shield = 100;
+            int shieldHp = shieldTarget.Hp;
+            ActionRoundResolver.Resolve(sShield, new List<PlannedAction>
+            {
+                Act(shieldHitter, CardLibrary.Attack, Facing.Up)
+            }, 1);
+            Check("护盾吸收也算命中：攻方美梦+1", shieldHitter.PositiveEmotion == 1);
+            Check("护盾吸收也算命中：目标噩梦+1", shieldTarget.NegativeEmotion == 1 && shieldTarget.Hp == shieldHp);
+
+            // 范围攻击打中多人：攻方只+1美梦，每个目标各+1噩梦
+            var sAoe = NewState();
+            var aoe = Spawn(sAoe, 1, Define("aoe", "范围攻击者", 3, 3, AttackProfile.AroundMe(1)), 3, 3, Facing.Up);
+            var aoeA = Spawn(sAoe, 2, Define("aoe_a", "范围目标甲", 1, 3, AttackProfile.Melee()), 3, 2, Facing.Down);
+            var aoeB = Spawn(sAoe, 3, Define("aoe_b", "范围目标乙", 1, 3, AttackProfile.Melee()), 2, 3, Facing.Left);
+            ActionRoundResolver.Resolve(sAoe, new List<PlannedAction>
+            {
+                Act(aoe, CardLibrary.Attack, Facing.Up)
+            }, 1);
+            Check("范围打中两个目标：攻方美梦只+1", aoe.PositiveEmotion == 1);
+            Check("范围打中两个目标：每个目标各+1噩梦", aoeA.NegativeEmotion == 1 && aoeB.NegativeEmotion == 1);
+
+            // 后续轮减半的格挡不算被格挡，按正常击中
+            var sHalf = NewState();
+            var halfStriker = Spawn(sHalf, 1, Define("half_striker", "半挡攻击方", 4, 3, AttackProfile.Melee()), 3, 1, Facing.Down);
+            var halfGuard = Spawn(sHalf, 2, Define("half_guard", "半挡方", 2, 3, AttackProfile.Melee()), 3, 2, Facing.Up);
+            halfGuard.IsBlocking = true;
+            halfGuard.BlockFacing = Facing.Up;
+            halfGuard.BlockCastRound = 0;
+            int halfHp = halfGuard.Hp;
+            var halfRes = ActionRoundResolver.Resolve(sHalf, new List<PlannedAction>
+            {
+                Act(halfStriker, CardLibrary.Attack, Facing.Down)
+            }, 1);
+            Check("后续轮减半格挡按正常命中：攻方美梦+1", halfStriker.PositiveEmotion == 1);
+            Check("后续轮减半格挡按正常命中：守方噩梦+1", halfGuard.NegativeEmotion == 1);
+            Check("后续轮减半格挡不算弹反", halfRes.ExtraActions.Count == 0
+                && halfGuard.Hp == halfHp - halfStriker.EffectiveAttack / 2);
+
+            // 同轮被弹反后本轮无敌：后续再打也不加情感
+            var sImmune = NewState();
+            var immuneTarget = Spawn(sImmune, 3, Define("immune_target", "无敌目标", 2, 3, AttackProfile.Melee()), 3, 3, Facing.Up);
+            var immuneTop = Spawn(sImmune, 1, Define("immune_top", "上方攻击方", 4, 3, AttackProfile.Melee()), 3, 2, Facing.Down);
+            var immuneSide = Spawn(sImmune, 2, Define("immune_side", "侧面射手", 4, 3, AttackProfile.Line(3)), 0, 3, Facing.Right);
+            ActionRoundResolver.Resolve(sImmune, new List<PlannedAction>
+            {
+                Act(immuneTarget, CardLibrary.Block, Facing.Up, ActionPriority.Block),
+                Act(immuneTop, CardLibrary.Attack, Facing.Down),
+                Act(immuneSide, CardLibrary.Attack, Facing.Right)
+            }, 1);
+            Check("弹反后本轮无敌：后续攻击不加攻击方美梦",
+                immuneSide.PositiveEmotion == 0 && immuneSide.NegativeEmotion == 0
+                && immuneTop.NegativeEmotion == 1);
+            Check("弹反目标不因后续无敌攻击再加噩梦",
+                immuneTarget.PositiveEmotion == 1 && immuneTarget.NegativeEmotion == 0);
+
+            // 拼刀胜方打中：成功+1、命中+1；败方失败+1、被击中+1
+            var sClashHit = NewState();
+            var clashWeak = Spawn(sClashHit, 1, Define("clash_weak", "拼刀弱方", 4, 3, AttackProfile.Melee()), 3, 3, Facing.Right);
+            var clashStrong = Spawn(sClashHit, 2, Define("clash_strong", "拼刀强方", 6, 3, AttackProfile.Melee()), 4, 3, Facing.Left);
+            ActionRoundResolver.Resolve(sClashHit, new List<PlannedAction>
+            {
+                Act(clashWeak, CardLibrary.Attack, Facing.Right),
+                Act(clashStrong, CardLibrary.Attack, Facing.Left)
+            }, 1);
+            Check("拼刀胜方打中对手：美梦=成功+命中=2", clashStrong.PositiveEmotion == 2);
+            Check("拼刀败方被击中：噩梦=失败+被击中=2", clashWeak.NegativeEmotion == 2);
+            Check("拼刀胜负不串情感", clashStrong.NegativeEmotion == 0 && clashWeak.PositiveEmotion == 0);
+
+            // 拼刀胜方没打中：只剩胜负各1
+            var sClashNoHit = NewState();
+            var clashFarWeak = Spawn(sClashNoHit, 1, Define("clash_far_weak", "拼刀远弱方", 4, 3,
+                new AttackProfile { Kind = AttackKind.Melee, Shape = ShapeKind.Forward, Distance = 3, Hit = HitPolicy.First }), 3, 6, Facing.Up);
+            var clashFarStrong = Spawn(sClashNoHit, 2, Define("clash_far_strong", "拼刀远强方", 6, 3,
+                new AttackProfile { Kind = AttackKind.Melee, Shape = ShapeKind.Forward, Distance = 3, Hit = HitPolicy.First }), 3, 0, Facing.Down);
+            ActionRoundResolver.Resolve(sClashNoHit, new List<PlannedAction>
+            {
+                Act(clashFarWeak, CardLibrary.Attack, Facing.Up),
+                Act(clashFarStrong, CardLibrary.Attack, Facing.Down)
+            }, 1);
+            Check("拼刀没打中：胜方只拿成功美梦+1", clashFarStrong.PositiveEmotion == 1);
+            Check("拼刀没打中：败方只拿失败噩梦+1", clashFarWeak.NegativeEmotion == 1);
+            Check("拼刀没打中：双方没有额外情感",
+                clashFarStrong.NegativeEmotion == 0 && clashFarWeak.PositiveEmotion == 0);
+
+            // 拼刀平手：随机一方美梦+1、一方噩梦+1
+            var sClashTie = NewState();
+            var clashTieA = Spawn(sClashTie, 1, Define("clash_tie_a", "拼刀平手甲", 4, 3, AttackProfile.Melee()), 3, 3, Facing.Right);
+            var clashTieB = Spawn(sClashTie, 2, Define("clash_tie_b", "拼刀平手乙", 4, 3, AttackProfile.Melee()), 4, 3, Facing.Left);
+            ActionRoundResolver.Resolve(sClashTie, new List<PlannedAction>
+            {
+                Act(clashTieA, CardLibrary.Attack, Facing.Right),
+                Act(clashTieB, CardLibrary.Attack, Facing.Left)
+            }, 1);
+            Check("拼刀平手随机分：一方美梦+1、另一方噩梦+1",
+                (clashTieA.PositiveEmotion == 1 && clashTieA.NegativeEmotion == 0
+                    && clashTieB.NegativeEmotion == 1 && clashTieB.PositiveEmotion == 0)
+                || (clashTieB.PositiveEmotion == 1 && clashTieB.NegativeEmotion == 0
+                    && clashTieA.NegativeEmotion == 1 && clashTieA.PositiveEmotion == 0));
+
+            // 精准近战赢：整段只算一次，后续近战命中不再加点
+            var sPreciseWin = NewState();
+            var preciseWinMelee = Spawn(sPreciseWin, 1, Define("pw_melee", "精准近战", 4, 3, AttackProfile.Melee()), 3, 5, Facing.Up);
+            var preciseWinArcher = Spawn(sPreciseWin, 2, Define("pw_archer", "精准射手", 2, 3, AttackProfile.Line(3)), 3, 4, Facing.Down);
+            int pwArcherHp = preciseWinArcher.Hp;
+            ActionRoundResolver.Resolve(sPreciseWin, new List<PlannedAction>
+            {
+                Act(preciseWinMelee, CardLibrary.Attack, Facing.Up),
+                Act(preciseWinArcher, CardLibrary.Attack, Facing.Down)
+            }, 1);
+            Check("精准近战赢：近战美梦+1", preciseWinMelee.PositiveEmotion == 1);
+            Check("精准近战赢：飞行物方噩梦+1", preciseWinArcher.NegativeEmotion == 1);
+            Check("精准后续命中不再额外加点", preciseWinArcher.Hp < pwArcherHp
+                && preciseWinMelee.PositiveEmotion == 1 && preciseWinArcher.NegativeEmotion == 1
+                && preciseWinMelee.NegativeEmotion == 0 && preciseWinArcher.PositiveEmotion == 0);
+
+            // 精准近战输：反过来，后续飞行物命中不再加点
+            var sPreciseLose = NewState();
+            var preciseLoseMelee = Spawn(sPreciseLose, 1, Define("pl_melee", "弱近战", 2, 3, AttackProfile.Melee()), 3, 5, Facing.Up);
+            var preciseLoseArcher = Spawn(sPreciseLose, 2, Define("pl_archer", "强射手", 4, 3, AttackProfile.Line(3)), 3, 4, Facing.Down);
+            int plMeleeHp = preciseLoseMelee.Hp;
+            ActionRoundResolver.Resolve(sPreciseLose, new List<PlannedAction>
+            {
+                Act(preciseLoseMelee, CardLibrary.Attack, Facing.Up),
+                Act(preciseLoseArcher, CardLibrary.Attack, Facing.Down)
+            }, 1);
+            Check("精准近战输：飞行物方美梦+1", preciseLoseArcher.PositiveEmotion == 1);
+            Check("精准近战输：近战方噩梦+1", preciseLoseMelee.NegativeEmotion == 1);
+            Check("精准失败后飞行物命中不额外加点", preciseLoseMelee.Hp < plMeleeHp
+                && preciseLoseArcher.PositiveEmotion == 1 && preciseLoseMelee.NegativeEmotion == 1
+                && preciseLoseArcher.NegativeEmotion == 0 && preciseLoseMelee.PositiveEmotion == 0);
+
+            // 精准同伤：近战美梦+1、飞行物方噩梦+1，两边都无事
+            var sPreciseTie = NewState();
+            var preciseTieMelee = Spawn(sPreciseTie, 1, Define("pt_melee", "精准同伤近战", 3, 3, AttackProfile.Melee()), 3, 5, Facing.Up);
+            var preciseTieArcher = Spawn(sPreciseTie, 2, Define("pt_archer", "精准同伤射手", 3, 3, AttackProfile.Line(3)), 3, 4, Facing.Down);
+            ActionRoundResolver.Resolve(sPreciseTie, new List<PlannedAction>
+            {
+                Act(preciseTieMelee, CardLibrary.Attack, Facing.Up),
+                Act(preciseTieArcher, CardLibrary.Attack, Facing.Down)
+            }, 1);
+            Check("精准同伤：近战美梦+1、飞行物方噩梦+1",
+                preciseTieMelee.PositiveEmotion == 1 && preciseTieArcher.NegativeEmotion == 1);
+            Check("精准同伤：两边攻击照旧无事",
+                preciseTieMelee.Hp == preciseTieMelee.Panel.MaxHp
+                && preciseTieArcher.Hp == preciseTieArcher.Panel.MaxHp);
+
+            // 小飞行物撞爆大飞行物：小方美梦+1、大方噩梦+1
+            var sSmallLarge = NewState();
+            var slSmall = Spawn(sSmallLarge, 1, Define("sl_small", "小飞行物方", 2, 3, AttackProfile.Line(6)), 0, 6, Facing.Right);
+            var slLarge = Spawn(sSmallLarge, 2, Define("sl_large", "大飞行物方", 2, 3, AttackProfile.LargeBall(6)), 6, 6, Facing.Left);
+            ActionRoundResolver.Resolve(sSmallLarge, new List<PlannedAction>
+            {
+                Act(slSmall, CardLibrary.Attack, Facing.Right, ActionPriority.Attack, new GridPos(0, 1)),
+                Act(slLarge, CardLibrary.Attack, Facing.Left, ActionPriority.Attack, new GridPos(6, 1))
+            }, 1);
+            Check("小飞行物撞爆大飞行物：小方美梦+1", slSmall.PositiveEmotion == 1);
+            Check("小飞行物撞爆大飞行物：大方噩梦+1", slLarge.NegativeEmotion == 1);
+            Check("小飞行物撞爆大飞行物：其余情感不串",
+                slSmall.NegativeEmotion == 0 && slLarge.PositiveEmotion == 0);
+
+            // 大飞行物对大飞行物：双方各噩梦+1
+            var sLargeLarge = NewState();
+            var llA = Spawn(sLargeLarge, 1, Define("ll_a", "大飞行物甲", 2, 3, AttackProfile.LargeBall(6)), 0, 6, Facing.Right);
+            var llB = Spawn(sLargeLarge, 2, Define("ll_b", "大飞行物乙", 2, 3, AttackProfile.LargeBall(6)), 6, 6, Facing.Left);
+            ActionRoundResolver.Resolve(sLargeLarge, new List<PlannedAction>
+            {
+                Act(llA, CardLibrary.Attack, Facing.Right, ActionPriority.Attack, new GridPos(0, 1)),
+                Act(llB, CardLibrary.Attack, Facing.Left, ActionPriority.Attack, new GridPos(6, 1))
+            }, 1);
+            Check("大飞行物对大飞行物：双方各噩梦+1",
+                llA.NegativeEmotion == 1 && llB.NegativeEmotion == 1);
+            Check("大飞行物对大飞行物：双方都不加美梦",
+                llA.PositiveEmotion == 0 && llB.PositiveEmotion == 0);
+
+            // 爆炸炸到人：大型飞行物方美梦只+1，每个被炸到的目标各噩梦+1
+            var sBlast = NewState();
+            var blaster = Spawn(sBlast, 1, Define("blaster", "大型飞行物方", 6, 3, AttackProfile.LargeBall(4)), 1, 3, Facing.Right);
+            var blastA = Spawn(sBlast, 2, Define("blast_a", "爆炸目标甲", 1, 3, AttackProfile.Melee()), 3, 3, Facing.Down);
+            var blastB = Spawn(sBlast, 3, Define("blast_b", "爆炸目标乙", 1, 3, AttackProfile.Melee()), 3, 2, Facing.Down);
+            int blastAHp = blastA.Hp;
+            ActionRoundResolver.Resolve(sBlast, new List<PlannedAction>
+            {
+                Act(blaster, CardLibrary.Attack, Facing.Right)
+            }, 1);
+            Check("爆炸命中：大型飞行物方美梦只+1", blaster.PositiveEmotion == 1);
+            Check("爆炸命中：每个被炸到的目标各噩梦+1",
+                blastA.NegativeEmotion == 1 && blastB.NegativeEmotion == 1);
+            Check("爆炸命中：目标确实被炸到", blastA.Hp < blastAHp);
+
+            // 触发攻击先不加情感
+            var sTrigger = NewState();
+            var triggerShooter = Spawn(sTrigger, 1, Define("trigger_shooter", "触发攻击方", 4, 3, AttackProfile.Melee()), 3, 4, Facing.Up);
+            var triggerTarget = Spawn(sTrigger, 2, Define("trigger_target", "触发目标", 2, 3, AttackProfile.Melee()), 3, 3, Facing.Down);
+            int triggerHp = triggerTarget.Hp;
+            ActionRoundResolver.Resolve(sTrigger, new List<PlannedAction>
+            {
+                Act(triggerShooter, CardLibrary.Attack, Facing.Up, ActionPriority.TriggeredAttack)
+            }, 1);
+            Check("触发攻击命中暂不加攻方美梦", triggerShooter.PositiveEmotion == 0);
+            Check("触发攻击命中暂不加目标噩梦",
+                triggerTarget.NegativeEmotion == 0 && triggerTarget.Hp < triggerHp);
 
             Console.WriteLine();
             Console.WriteLine(passes == checks ? "全部通过" : $"失败 {checks - passes} 项");
@@ -2183,6 +2396,20 @@ namespace Tianqi.ConsoleApp
         {
             // 统一走 SimpleAi，别在这里再抄一份占槽逻辑
             SimpleAi.AddCard(list, c, card, facing);
+        }
+
+        /// <summary>直接造一个动作。情感测试关心结算事件，不走手牌/槽位那套</summary>
+        private static PlannedAction Act(Combatant c, CardDef card, Facing facing,
+            ActionPriority priority = ActionPriority.Attack, GridPos? target = null)
+        {
+            return new PlannedAction
+            {
+                Actor = c,
+                Card = card,
+                Facing = facing,
+                Priority = priority,
+                TargetCell = target ?? GridPos.Invalid
+            };
         }
     }
 }
