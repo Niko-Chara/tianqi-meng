@@ -10,7 +10,7 @@ namespace Tianqi.Core.Battle
         /// <summary>黑：常规伤害</summary>
         Black = 0,
 
-        /// <summary>灰：伤害减半，向下取整</summary>
+        /// <summary>灰：伤害减半，向下取整；不参与拼刀/精准，只参与闪避（后面做）</summary>
         Gray = 1,
 
         /// <summary>红：常规伤害，贴 Z 轴；不可格挡、不可拼刀</summary>

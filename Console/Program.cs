@@ -1677,27 +1677,32 @@ namespace Tianqi.ConsoleApp
             Check("红格不与黑近战拼刀", !r8.Log.Exists(l => l.Contains("拼刀")));
             Check("红黑对砍两边都结算", a8.Hp == hpA8 - 9 && b8.Hp == hpB8 - 9);
 
-            // 9. 灰格近战照常参与拼刀
+            // 9. 灰格不参与拼刀：两边照常结算，灰刃命中减半
             var s9 = NewState();
             var a9 = Spawn(s9, 1, Define("a", "黑刃", 3, 3, blackLong), 3, 3, Facing.Right);
             var b9 = Spawn(s9, 2, Define("b", "灰刃", 3, 3, grayLong), 5, 3, Facing.Left);
+            int hpA9 = a9.Hp;
+            int hpB9 = b9.Hp;
             var r9 = ActionRoundResolver.Resolve(s9, new List<PlannedAction>
             {
                 new PlannedAction { Actor = a9, Card = CardLibrary.Attack, Facing = Facing.Right },
                 new PlannedAction { Actor = b9, Card = CardLibrary.Attack, Facing = Facing.Left }
             }, 1);
-            Check("灰格近战照常参与拼刀", r9.Log.Exists(l => l.Contains("拼刀")));
+            Check("灰格不参与拼刀", !r9.Log.Exists(l => l.Contains("拼刀")));
+            Check("灰格不拼刀时两边照常结算（灰刃命中 4）", a9.Hp == hpA9 - 4 && b9.Hp == hpB9 - 9);
 
-            // 10. 灰格近战照常参与精准攻击
+            // 10. 灰格不参与精准攻击：飞行物照常命中
             var s10 = NewState();
             var melee10 = Spawn(s10, 1, Define("melee", "灰剑士", 3, 3, grayLong), 3, 4, Facing.Up);
             var archer10 = Spawn(s10, 2, Define("archer", "弓手", 3, 3, AttackProfile.Line(3)), 3, 1, Facing.Down);
+            int meleeHp10 = melee10.Hp;
             var r10 = ActionRoundResolver.Resolve(s10, new List<PlannedAction>
             {
                 new PlannedAction { Actor = melee10, Card = CardLibrary.Attack, Facing = Facing.Up },
                 new PlannedAction { Actor = archer10, Card = CardLibrary.Attack, Facing = Facing.Down }
             }, 1);
-            Check("灰格近战照常参与精准攻击", r10.Log.Exists(l => l.Contains("精准")));
+            Check("灰格不参与精准攻击", !r10.Log.Exists(l => l.Contains("精准")));
+            Check("灰格不精准时飞行物照常命中", melee10.Hp == meleeHp10 - 9);
 
             // 11. 格挡放在最后：灰格先减半，受伤加成先算，最后才格挡减半
             var s11 = NewState();

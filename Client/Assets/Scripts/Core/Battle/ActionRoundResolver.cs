@@ -893,13 +893,20 @@ namespace Tianqi.Core.Battle
         private static DamageTag DamageTagAt(AttackInstance atk, GridPos cell)
             => AttackResolver.DamageTagAt(atk.Profile, atk.Origin, atk.FacingDir, cell);
 
-        /// <summary>攻击范围相交，且至少有一个相交格上双方方向标签存在互为反向的基方向</summary>
+        /// <summary>
+        /// 攻击范围相交，且至少有一个相交黑格上双方方向标签存在互为反向的基方向。
+        /// 灰格只参与闪避、红格贴 Z 轴，都不进拼刀/精准
+        /// </summary>
         private static bool HasRelativeTags(AttackInstance a, AttackInstance b)
         {
             for (int i = 0; i < a.Cells.Count; i++)
             {
                 var cell = a.Cells[i];
                 if (!b.Cells.Contains(cell)) continue;
+
+                // 拼刀和精准只看黑格；灰格只参与闪避（后面做），红格也不参与
+                if (DamageTagAt(a, cell) != DamageTag.Black) continue;
+                if (DamageTagAt(b, cell) != DamageTag.Black) continue;
 
                 var ta = TagsAt(a, cell);
                 var tb = TagsAt(b, cell);
