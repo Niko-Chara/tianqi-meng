@@ -1472,8 +1472,13 @@ namespace Tianqi.Client
             GUI.Label(new Rect(16, 10, 1200, 26), "天启：梦之乡 · 棋盘原型", _labelStyle);
             GUI.Label(new Rect(16, 36, 1200, 26), _statusLine, _labelStyle);
             GUI.Label(new Rect(16, 62, 1200, 26),
-                $"大回合 {_bigRound} · 小回合 {_smallRound}/5" + (string.IsNullOrEmpty(_hintLine) ? "" : "    " + _hintLine) + "    Tab 看结算日志",
+                $"大回合 {_bigRound} · 小回合 {_smallRound}/5" + (string.IsNullOrEmpty(_hintLine) ? "" : "    " + _hintLine) + "    Tab 看结算日志" +
+                $" · 右偏 {Mathf.Repeat(_cameraYaw, 360f):0}° · 俯角 {CameraPitch:0}°",
                 _labelStyle);
+
+            // 灰盒验收临时：键盘焦点/F2 不稳时的鼠标兜底，正式版删
+            if (GUI.Button(new Rect(410f, 92f, 132f, 28f), "换视角", _buttonStyle))
+                ToggleGreyboxSeat();
 
             if (_state != null && _player != null) DrawEmotionPanel();
 
