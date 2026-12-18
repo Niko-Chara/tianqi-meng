@@ -31,11 +31,11 @@ namespace Tianqi.Client
         /// <summary>还没进战斗 / 还没适配时的默认正交大小</summary>
         private const float CameraDefaultOrthoSize = 4.8f;
 
-        /// <summary>1 号座位基准偏航角：水平向右偏 25°（俯角不跟着变）</summary>
-        private const float SeatYawBase = 25f;
+        /// <summary>1 号座位基准偏航角：水平向右偏 70°（45° 基础上再加 25°，俯角不跟着变）</summary>
+        private const float SeatYawBase = 70f;
 
         /// <summary>
-        /// 座位视角的偏航角：1 号 25°，2 号 205°（相对 180°），3、4 号按 90° 一档预留。
+        /// 座位视角的偏航角：1 号 70°，2 号 250°（相对 180°），3、4 号按 90° 一档预留。
         /// 这轮只做 1v1，灰盒用 F2 临时切 1/2 号视角。
         /// </summary>
         private static readonly float[] SeatYaws =
@@ -2206,15 +2206,16 @@ namespace Tianqi.Client
             float regionHeight = Mathf.Max(120f, H - BattleTopUi - boardBottom);
             float regionCenterFromBottom = (boardBottom + (H - BattleTopUi)) * 0.5f;
 
-            // 棋盘（含抬高的障碍块）在相机右/上轴上的半宽高
+            // 旋转期间固定使用整圈 yaw 的最大投影尺寸：正交大小不随 yaw 变化，
+            // 避免每帧重新适配导致转动时上下抖动
             Vector3 right = rot * Vector3.right;
             Vector3 up = rot * Vector3.up;
             float half = Size * 0.5f;
             float halfBlock = ObstacleHeight * 0.5f;
-            float boardHalfW = (Mathf.Abs(right.x) + Mathf.Abs(right.z)) * half
-                + Mathf.Abs(right.y) * halfBlock;
-            float boardHalfH = (Mathf.Abs(up.x) + Mathf.Abs(up.z)) * half
-                + Mathf.Abs(up.y) * halfBlock;
+            float sinPitch = Mathf.Sin(CameraPitch * Mathf.Deg2Rad);
+            float cosPitch = Mathf.Cos(CameraPitch * Mathf.Deg2Rad);
+            float boardHalfW = Mathf.Sqrt(2f) * half;
+            float boardHalfH = Mathf.Sqrt(2f) * sinPitch * half + cosPitch * halfBlock;
 
             const float margin = 18f;
             float availW = Mathf.Max(160f, Screen.width - margin * 2f);
