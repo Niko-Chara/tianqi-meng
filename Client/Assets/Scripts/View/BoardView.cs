@@ -2,6 +2,7 @@ using System.Collections;
 using System.Collections.Generic;
 using System.Linq;
 using UnityEngine;
+using UnityEngine.Rendering;
 using Tianqi.Core.Ai;
 using Tianqi.Core.Battle;
 using Tianqi.Core.Cards;
@@ -22,8 +23,8 @@ namespace Tianqi.Client
 
         // ---- 2.5D 灰盒表现参数 ----
 
-        /// <summary>正交相机俯角（度）。规则口径约 45°，留成常量方便调</summary>
-        private const float CameraPitch = 45f;
+        /// <summary>正交相机俯角（度）。这版定为 35°，留成常量方便调</summary>
+        private const float CameraPitch = 35f;
 
         /// <summary>相机到棋盘中心的距离。正交投影下只影响裁剪，不影响大小</summary>
         private const float CameraDistance = 12f;
@@ -31,11 +32,11 @@ namespace Tianqi.Client
         /// <summary>还没进战斗 / 还没适配时的默认正交大小</summary>
         private const float CameraDefaultOrthoSize = 4.8f;
 
-        /// <summary>1 号座位基准偏航角：Unity yaw -15°（屏幕上看是顺时针 15°，俯角不跟着变）</summary>
-        private const float SeatYawBase = -15f;
+        /// <summary>1 号座位基准偏航角：回正到 0°（水平不偏，俯角不跟着变）</summary>
+        private const float SeatYawBase = 0f;
 
         /// <summary>
-        /// 座位视角的偏航角：1 号 -15°（屏幕顺时针 15°），2 号 165°（相对 180°），3、4 号按 90° 一档预留。
+        /// 座位视角的偏航角：1 号 0°，2 号 180°（相对 180°），3、4 号按 90° 一档预留。
         /// 这轮只做 1v1，灰盒用 F2 临时切 1/2 号视角。
         /// </summary>
         private static readonly float[] SeatYaws =
@@ -61,8 +62,8 @@ namespace Tianqi.Client
         /// <summary>格子顶面那一薄层的厚度</summary>
         private const float CellTopThickness = 0.025f;
 
-        /// <summary>格子侧面的压暗系数，让抬高块能看出体积</summary>
-        private const float CellBodyShade = 0.55f;
+        /// <summary>侧面基础压暗系数；方向光还会再叠一层法线明暗，避免侧面完全和顶面一样亮</summary>
+        private const float CellBodyShade = 0.72f;
 
         /// <summary>单位立牌中心站在格子上方的高度</summary>
         private const float UnitCenterHeight = 0.62f;
@@ -91,7 +92,7 @@ namespace Tianqi.Client
         private Combatant _player;
         private Sprite _unitSprite;
 
-        /// <summary>灰盒方块共用的无光照材质，颜色走 MaterialPropertyBlock</summary>
+        /// <summary>灰盒方块共用的可受光材质，颜色走 MaterialPropertyBlock</summary>
         private Material _boxMaterial;
         private MaterialPropertyBlock _boxBlock;
 
@@ -271,6 +272,7 @@ namespace Tianqi.Client
         {
             _unitSprite = MakeCircleSprite(256);
             _boxMaterial = CreateBoxMaterial();
+            SetupGreyboxLight();
 
             LoadCardTextures();
             SetupCamera();
@@ -429,6 +431,32 @@ namespace Tianqi.Client
             cam.transform.position = -(rot * Vector3.forward) * CameraDistance;
         }
 
+        /// <summary>
+        /// 灰盒方向光：只给素色方块做顶面/侧面明暗和投影，不新增网格、底座或地面。
+        /// 灯挂在根节点，不随 ClearBoard 换局被清掉；重复进入时复用同名灯。
+        /// </summary>
+        private void SetupGreyboxLight()
+        {
+            var go = GameObject.Find("Greybox Directional Light");
+            if (go == null) go = new GameObject("Greybox Directional Light");
+
+            var light = go.GetComponent<Light>();
+            if (light == null) light = go.AddComponent<Light>();
+
+            light.type = LightType.Directional;
+            light.renderMode = LightRenderMode.ForcePixel; // 低画质档也保底吃到主光
+            light.color = new Color(1f, 0.96f, 0.9f);
+            light.intensity = 1.25f;
+            light.shadows = LightShadows.Soft;
+            light.shadowStrength = 0.8f;
+            light.shadowBias = 0.02f;
+            light.shadowNormalBias = 0.2f;
+
+            // 光从前上方偏左打下来：顶面最亮、左侧面次之、正面略暗、右侧面最暗；
+            // 障碍阴影落在右后方格子上，厚度和遮挡关系能从棋盘上直接看出来。
+            light.transform.rotation = Quaternion.LookRotation(new Vector3(0.65f, -0.75f, 0.3f), Vector3.up);
+        }
+
         /// <summary>按当前实际 yaw 的相机旋转：俯角固定，只绕 Y 转；过渡中也是当前角度</summary>
         private Quaternion SeatRotation()
             => Quaternion.Euler(CameraPitch, _cameraYaw, 0f);
@@ -525,6 +553,9 @@ namespace Tianqi.Client
                         World(pos) + Vector3.up * (height - CellTopThickness * 0.5f),
                         CellColor(pos));
 
+                    // 顶面薄片只受影不投影，避免薄片边缘产生细碎阴影；厚度由下面的身体投影
+                    top.shadowCastingMode = ShadowCastingMode.Off;
+
                     _cellRenderers[Key(pos)] = new CellVisual { Top = top, Body = body };
                 }
             }
@@ -580,6 +611,7 @@ namespace Tianqi.Client
                     new Vector3(FacingBarWidth, FacingBarThickness, FacingBarLength),
                     UnitWorld(c.Pos),
                     new Color(1f, 0.95f, 0.55f, 1f));
+                dirBar.shadowCastingMode = ShadowCastingMode.Off;
 
                 _facingObjects[c.Id] = dirBar.gameObject;
             }
@@ -1443,7 +1475,7 @@ namespace Tianqi.Client
                 else if (_moveCells.Contains(key)) color = new Color(0.22f, 0.40f, 0.32f);
                 else color = CellColor(p);
 
-                // 顶面保留原来的格子颜色逻辑，侧面压暗，抬高块看起来才有厚度
+                // 顶面保留原来的格子颜色逻辑；侧面先压暗一层，方向光再叠法线明暗，抬高块更有厚度
                 SetBoxColor(kv.Value.Top, color);
                 SetBoxColor(kv.Value.Body, Dim(color, CellBodyShade));
             }
@@ -3065,13 +3097,22 @@ namespace Tianqi.Client
         /// <summary>单位立牌中心：站在格子上方，血条 / 飘字 / 攻击连线都从这上面起</summary>
         private static Vector3 UnitWorld(GridPos p) => World(p) + Vector3.up * UnitCenterHeight;
 
-        /// <summary>灰盒统一材质：无光照素色，颜色靠 MaterialPropertyBlock 分别上</summary>
+        /// <summary>
+        /// 灰盒统一材质：优先 Standard 可受光材质，配合方向光才有顶面/侧面明暗和投影；
+        /// 找不到可受光 shader 时退回无光照材质，靠侧面压暗保底。
+        /// </summary>
         private static Material CreateBoxMaterial()
         {
-            var shader = Shader.Find("Unlit/Color");
+            var shader = Shader.Find("Standard");
+            if (shader == null) shader = Shader.Find("Legacy Shaders/Diffuse");
+            if (shader == null) shader = Shader.Find("Unlit/Color");
             if (shader == null) shader = Shader.Find("Sprites/Default");
-            if (shader == null) shader = Shader.Find("Standard");
-            return shader != null ? new Material(shader) : null;
+            if (shader == null) return null;
+
+            var material = new Material(shader);
+            if (material.HasProperty("_Glossiness")) material.SetFloat("_Glossiness", 0.08f);
+            if (material.HasProperty("_Metallic")) material.SetFloat("_Metallic", 0f);
+            return material;
         }
 
         /// <summary>建一个素色方块当棋盘 / 障碍 / 朝向条，去掉自带的碰撞体</summary>
@@ -3085,7 +3126,12 @@ namespace Tianqi.Client
             if (col != null) Destroy(col);
 
             var mr = go.GetComponent<MeshRenderer>();
-            if (mr != null && _boxMaterial != null) mr.sharedMaterial = _boxMaterial;
+            if (mr != null)
+            {
+                if (_boxMaterial != null) mr.sharedMaterial = _boxMaterial;
+                mr.shadowCastingMode = ShadowCastingMode.On;
+                mr.receiveShadows = true;
+            }
 
             go.transform.localScale = size;
             go.transform.position = center;
