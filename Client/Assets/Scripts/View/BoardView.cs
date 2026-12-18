@@ -31,11 +31,11 @@ namespace Tianqi.Client
         /// <summary>还没进战斗 / 还没适配时的默认正交大小</summary>
         private const float CameraDefaultOrthoSize = 4.8f;
 
-        /// <summary>1 号座位基准偏航角：镜头绕棋盘水平顺时针 15°（俯角不跟着变）</summary>
-        private const float SeatYawBase = 15f;
+        /// <summary>1 号座位基准偏航角：Unity yaw -15°（屏幕上看是顺时针 15°，俯角不跟着变）</summary>
+        private const float SeatYawBase = -15f;
 
         /// <summary>
-        /// 座位视角的偏航角：1 号 15°，2 号 195°（相对 180°），3、4 号按 90° 一档预留。
+        /// 座位视角的偏航角：1 号 -15°（屏幕顺时针 15°），2 号 165°（相对 180°），3、4 号按 90° 一档预留。
         /// 这轮只做 1v1，灰盒用 F2 临时切 1/2 号视角。
         /// </summary>
         private static readonly float[] SeatYaws =
@@ -1473,7 +1473,7 @@ namespace Tianqi.Client
             GUI.Label(new Rect(16, 36, 1200, 26), _statusLine, _labelStyle);
             GUI.Label(new Rect(16, 62, 1200, 26),
                 $"大回合 {_bigRound} · 小回合 {_smallRound}/5" + (string.IsNullOrEmpty(_hintLine) ? "" : "    " + _hintLine) + "    Tab 看结算日志" +
-                $" · 右偏 {Mathf.Repeat(_cameraYaw, 360f):0}° · 俯角 {CameraPitch:0}°",
+                $" · 镜头 yaw {_cameraYaw:0}° · 俯角 {CameraPitch:0}°",
                 _labelStyle);
 
             // 灰盒验收临时：键盘焦点/F2 不稳时的鼠标兜底，正式版删
