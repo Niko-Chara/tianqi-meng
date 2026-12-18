@@ -2159,7 +2159,7 @@ namespace Tianqi.Client
         {
             if (_showLog || _pendingCard == null) return;
 
-            float h = Mathf.Clamp(Screen.height * 0.38f, 360f, 720f);
+            float h = Mathf.Clamp(Screen.height * 0.304f, 288f, 576f);
             float w = Mathf.Round(h * 1.4f);
             float x = Mathf.Max(16f, Screen.width - 18f - w);
             var rect = new Rect(x, 92f, w, h);
