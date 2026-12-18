@@ -4,6 +4,7 @@
 > KRA 源文件和 `export_cards.py` 都在本目录；桌面 `C:\Users\Chara\Desktop\card\` 还是工作目录。
 > **2026-12-17**：右侧三区合并为一个大信息区（1520,130–2680,1890）；五套 KRA 与 Unity 贴图已重导出。攻击范围在信息区顶部画成格子，效果文案往下排，放置/触发画在信息区底部。12-15 的 `*_big.kra` 大范围试稿已被这版取代；5×5 大格示例见桌面 `card_unified_range_demo.kra`。
 > 本目录的 `C_*` 是旧的 C 梦境版 700×1000 模板，留作历史参考。
+> **2026-12-18**：给别人看的预览在 `preview/`：`card_frames_overview.png`（五套总览）、`card_frame_{key}.png`（每套一页，展开+折叠）、`card_frames_preview.pdf`（6 页）。只含卡框，不含代码叠的字和范围。
 
 ## 当前文件
 
