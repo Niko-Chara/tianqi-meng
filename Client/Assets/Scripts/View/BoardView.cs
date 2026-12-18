@@ -31,11 +31,11 @@ namespace Tianqi.Client
         /// <summary>还没进战斗 / 还没适配时的默认正交大小</summary>
         private const float CameraDefaultOrthoSize = 4.8f;
 
-        /// <summary>1 号座位基准偏航角：水平向右偏 70°（45° 基础上再加 25°，俯角不跟着变）</summary>
-        private const float SeatYawBase = 70f;
+        /// <summary>1 号座位基准偏航角：镜头绕棋盘水平顺时针 15°（俯角不跟着变）</summary>
+        private const float SeatYawBase = 15f;
 
         /// <summary>
-        /// 座位视角的偏航角：1 号 70°，2 号 250°（相对 180°），3、4 号按 90° 一档预留。
+        /// 座位视角的偏航角：1 号 15°，2 号 195°（相对 180°），3、4 号按 90° 一档预留。
         /// 这轮只做 1v1，灰盒用 F2 临时切 1/2 号视角。
         /// </summary>
         private static readonly float[] SeatYaws =
