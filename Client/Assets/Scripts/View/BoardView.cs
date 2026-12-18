@@ -2147,6 +2147,26 @@ namespace Tianqi.Client
                 GUI.Label(new Rect(fireRect.x - 4f, fireRect.y + 64f, 184f, 28f),
                     CardNeedsDirection(_pendingCard) ? "点格子定方向" : "点上面「打出」", _chipStyle);
             }
+
+            DrawSelectedCardPreview();
+        }
+
+        /// <summary>
+        /// 选中的牌在屏幕右上角显示完整放大卡面，和左上情感面板顶边对齐。
+        /// 不进 _uiBlockers，不挡点格；Tab 看日志时让开。
+        /// </summary>
+        private void DrawSelectedCardPreview()
+        {
+            if (_showLog || _pendingCard == null) return;
+
+            float h = Mathf.Clamp(Screen.height * 0.38f, 360f, 720f);
+            float w = Mathf.Round(h * 1.4f);
+            float x = Mathf.Max(16f, Screen.width - 18f - w);
+            var rect = new Rect(x, 92f, w, h);
+
+            // 轻微阴影，和棋盘分开
+            RoundRect(new Rect(rect.x + 8f, rect.y + 8f, rect.width, rect.height), new Color(0f, 0f, 0f, 0.32f), 18);
+            DrawCardFace(rect, _pendingCard, true, true);
         }
 
         /// <summary>
@@ -2156,7 +2176,7 @@ namespace Tianqi.Client
         private void ComputeHandLayout(int count, float avail, int sel,
             out float h, out float w, out float fullW, float[] xs)
         {
-            h = Mathf.Clamp(Screen.height * 0.21f, 140f, 420f);
+            h = Mathf.Clamp(Screen.height * 0.26f, 150f, 520f);
             w = 0f;
             fullW = 0f;
 
